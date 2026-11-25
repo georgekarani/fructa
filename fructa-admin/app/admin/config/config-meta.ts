@@ -172,6 +172,10 @@ export const CONSUMERS: Record<string, Consumer[]> = {
   "pro.today_switch_pts": [{ surface: "App", where: "Today, Your money switch card" }],
   "search.placeholder": [{ surface: "App", where: "Search field" }],
   "search.suggestions": [{ surface: "App", where: "Search, empty state chips" }],
+  "market.holidays": [
+    { surface: "App", where: "Today, closed state, ticker close tag and the weekend card" },
+    { surface: "App", where: "Stocks, the NSE session strip and stock page chips" },
+  ],
 };
 
 /** A short label for the value kind, shown as a chip. */
@@ -183,4 +187,5 @@ export const KIND_LABEL: Record<string, string> = {
   table: "table",
   json: "json",
   number: "number",
+  holidays: "dates",
 };

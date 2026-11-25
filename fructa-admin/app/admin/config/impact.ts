@@ -7,8 +7,8 @@
 //
 // Pure: takes the board snapshot the page loaded, plus the before/after models.
 
-import type { Field, Model, RateModel, TableModel } from "./schema";
-import { parseModel } from "./schema";
+import type { Field, HolidayModel, Model, RateModel, TableModel } from "./schema";
+import { holidayDay, parseModel } from "./schema";
 
 /** The live numbers the impact lines are computed against. */
 export type Board = {
@@ -194,6 +194,27 @@ export function computeImpact(
     }
 
     out.push(countRow("Slices on the donut", "one per row", a.rows.length, b.rows.length));
+    return out;
+  }
+
+  // ── market calendar ─────────────────────────────────────────────────────
+  // What the app will treat as closed from today: confirmed weekday rows only.
+  if (field.kind === "holidays") {
+    const today = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+    const ahead = (m: Model) => (m as HolidayModel).holidays.filter((r) => r.date >= today);
+    const closing = (m: Model) =>
+      ahead(m).filter((r) => {
+        const g = holidayDay(r.date).getUTCDay();
+        return r.confirmed && g !== 0 && g !== 6;
+      }).length;
+    const waiting = (m: Model) => ahead(m).filter((r) => !r.confirmed).length;
+    const out: ImpactRow[] = [];
+    const a = closing(before0);
+    const b = closing(edited);
+    if (a !== b) out.push(countRow("Weekdays the app shows Closed", "confirmed, from today", a, b));
+    const wa = waiting(before0);
+    const wb = waiting(edited);
+    if (wa !== wb) out.push(countRow("Dates waiting for the gazette", "expected, still open in the app", wa, wb));
     return out;
   }
 

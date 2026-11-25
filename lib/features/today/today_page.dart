@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/main_scaffold.dart';
 import '../../core/analytics.dart';
+import '../../core/format.dart';
 import '../../core/i18n.dart';
 import '../../core/motion/motion.dart';
 import '../../core/rate_basis.dart';
@@ -11,7 +12,9 @@ import '../../core/theme.dart';
 import '../../core/theme_controller.dart';
 import '../../core/widgets/fund_logo.dart';
 import '../../core/widgets/rate_basis_toggle.dart';
+import '../../core/widgets/session_marks.dart';
 import '../../data/models/fund.dart';
+import '../../data/market_session.dart';
 import '../../data/models/market_event.dart';
 import '../../data/providers.dart';
 import '../../data/snapshot_providers.dart';
@@ -48,6 +51,15 @@ class TodayPage extends ConsumerWidget {
     final dismissed = ref.watch(todayDismissalsProvider);
     final events = ref.watch(todayEventsProvider);
     final eventCount = mode == TodayMode.investor ? 2 : 3;
+    final session = ref.watch(marketSessionProvider);
+    final weekend = session.phase == MarketPhase.weekend;
+    // The ticker holds the last session's figures whenever Today shows the
+    // market as closed, including the countdown before a post-closure open.
+    final restTag = session.todayClosed || session.countdown
+        ? t('today.restTag', {
+            'day': shortDay(session.lastSessionDay).toUpperCase(),
+          })
+        : null;
 
     return Scaffold(
       backgroundColor: c.bg,
@@ -65,7 +77,11 @@ class TodayPage extends ConsumerWidget {
                 children: [
                   const _TopBar(),
                   _Greeting(mode: mode),
-                  if (top.isNotEmpty) _LeaderTicker(top: top),
+                  if (top.isNotEmpty) _LeaderTicker(top: top, restTag: restTag),
+                  // The weekend is reading time and Friday's wrap has just
+                  // landed, so on Saturday and Sunday it leads.
+                  if (weekend) const WeeklyWrapCard(leading: true),
+                  if (session.todayClosed) const _MarketsRestCard(),
                   if (leaders.length > 1)
                     _CategoryChips(leaders: leaders, selected: hero?.category),
                   if (hero != null) _HeroCard(leader: hero),
@@ -83,7 +99,7 @@ class TodayPage extends ConsumerWidget {
                     const _AddNudge(),
                   // The Weekly wrap replaces the weekly report card: market stories
                   // for everyone, the user's own week after them (Pro).
-                  const WeeklyWrapCard(),
+                  if (!weekend) const WeeklyWrapCard(),
                   const StatementTodayCard(),
                   if (events.isNotEmpty)
                     _EventsSection(events: events.take(eventCount).toList()),
@@ -258,9 +274,13 @@ class _Greeting extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.c;
     final now = DateTime.now();
-    final date =
+    final session = ref.watch(marketSessionProvider);
+    final holiday = session.holidayName;
+    final day =
         '${_weekdays[now.weekday - 1]} ${now.day} ${_months[now.month - 1]}';
+    final date = holiday == null ? day : '$day \u00b7 $holiday';
     final updated = ref.watch(snapshotUpdatedProvider);
+    final closed = session.todayClosed || session.countdown;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
       child: Row(
@@ -290,11 +310,58 @@ class _Greeting extends ConsumerWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: _LiveBadge(updated: updated),
+            padding: EdgeInsets.only(bottom: closed ? 4 : 6),
+            // Closed to LIVE springs into place at the open.
+            child: StretchSwap(
+              value: closed,
+              alignment: Alignment.bottomRight,
+              child: closed
+                  ? _ClosedBadge(session: session)
+                  : _LiveBadge(updated: updated),
+            ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Hollow breathing ring, CLOSED, and when the market opens next. Shown on
+/// weekends, confirmed holidays, and as a countdown before a post-closure open.
+class _ClosedBadge extends StatelessWidget {
+  const _ClosedBadge({required this.session});
+
+  final MarketSession session;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const BreathingRing(),
+            const SizedBox(width: 7),
+            Text(
+              t('today.closed'),
+              style: TextStyle(
+                color: c.muted,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.4,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          session.opensLabel(),
+          style: fructaFonts.numeric(color: c.faint, size: 12),
+        ),
+      ],
     );
   }
 }
@@ -397,9 +464,14 @@ String _tickerName(String name) => name
     .trim();
 
 class _LeaderTicker extends ConsumerStatefulWidget {
-  const _LeaderTicker({required this.top});
+  const _LeaderTicker({required this.top, this.restTag});
 
   final Map<TodayCategory, List<TodayLeader>> top;
+
+  /// Set while the market is closed ("FRI CLOSE"). The tape eases down to a
+  /// slow drift, dims, and this tag slides in at its left edge. Cleared at the
+  /// open, when the tape picks back up to full speed.
+  final String? restTag;
 
   @override
   ConsumerState<_LeaderTicker> createState() => _LeaderTickerState();
@@ -409,6 +481,26 @@ class _LeaderTickerState extends ConsumerState<_LeaderTicker>
     with SingleTickerProviderStateMixin {
   /// Logical px per second.
   static const _speed = 28.0;
+
+  /// The wind-down plays once per app session; afterwards a closed day opens
+  /// on a tape already drifting at rest speed.
+  static bool _restedThisSession = false;
+
+  /// Share of full speed the tape keeps while the market is closed. Still
+  /// moving, so the page stays alive, but slow enough to read as resting.
+  static const _restSpeed = 0.33;
+
+  /// Full speed this long after the market turns closed, then the ease-out.
+  static const _runFor = Duration(milliseconds: 1100);
+  static const _settleFor = Duration(milliseconds: 2800);
+  static const _rampFor = Duration(milliseconds: 1800);
+
+  /// Ticker time at which the wind-down or the spin-up began.
+  Duration? _windFrom;
+  Duration? _rampFrom;
+
+  /// The tape is drifting at rest speed and the close tag shows.
+  bool _stopped = false;
 
   final _scroll = ScrollController();
   late final Ticker _ticker = createTicker(_tick);
@@ -421,18 +513,100 @@ class _LeaderTickerState extends ConsumerState<_LeaderTicker>
   bool _fits = false;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.restTag != null) {
+      if (_restedThisSession) {
+        _stopped = true;
+      } else {
+        _windFrom = Duration.zero;
+      }
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (reduceMotion(context)) {
       if (_ticker.isActive) _ticker.stop();
+      if (widget.restTag != null) _stopped = true;
     } else if (!_ticker.isActive) {
-      _ticker.start();
+      _start();
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant _LeaderTicker old) {
+    super.didUpdateWidget(old);
+    final calm = reduceMotion(context);
+    if (old.restTag == null && widget.restTag != null) {
+      // Turned closed while on screen (midnight into Saturday, say).
+      _rampFrom = null;
+      if (calm) {
+        _stopped = true;
+      } else {
+        _windFrom = _last;
+      }
+    } else if (old.restTag != null && widget.restTag == null) {
+      // The open: the tag slides off and the tape spins back up.
+      _windFrom = null;
+      _stopped = false;
+      if (!calm) {
+        if (_scroll.hasClients) _offset = _scroll.offset;
+        if (_ticker.isActive) {
+          _rampFrom = _last;
+        } else {
+          _start(ramp: true);
+        }
+      }
+    }
+  }
+
+  /// Starts the ticker from zero time, optionally ramping up from rest.
+  void _start({bool ramp = false}) {
+    _last = Duration.zero;
+    _rampFrom = ramp ? Duration.zero : null;
+    _ticker.start();
+  }
+
+  /// Speed multiplier for this frame: 1 when open, easing down to
+  /// [_restSpeed] during the wind-down, holding there while closed, and
+  /// rising back to 1 along a square during the spin-up at the open.
+  double _factor(Duration elapsed) {
+    const rest = _restSpeed;
+    final wind = _windFrom;
+    if (wind != null) {
+      final t = elapsed - wind;
+      if (t < _runFor) return 1;
+      final u = (t - _runFor).inMicroseconds / _settleFor.inMicroseconds;
+      if (u >= 1) return rest;
+      return rest + (1 - rest) * (1 - u) * (1 - u);
+    }
+    final ramp = _rampFrom;
+    if (ramp != null) {
+      final u = (elapsed - ramp).inMicroseconds / _rampFor.inMicroseconds;
+      if (u >= 1) {
+        _rampFrom = null;
+        return 1;
+      }
+      return rest + (1 - rest) * u * u;
+    }
+    return _stopped && widget.restTag != null ? rest : 1;
   }
 
   void _tick(Duration elapsed) {
     final dt = (elapsed - _last).inMicroseconds / 1e6;
     _last = elapsed;
+    final f = _factor(elapsed);
+    final wind = _windFrom;
+    if (wind != null && elapsed - wind >= _runFor + _settleFor) {
+      // Settled: keep drifting at rest speed, and show the close tag.
+      _restedThisSession = true;
+      setState(() {
+        _windFrom = null;
+        _stopped = true;
+      });
+    }
     if (_held || !_scroll.hasClients) return;
     final p = _scroll.position;
     final copy = (p.maxScrollExtent + p.viewportDimension) / 2;
@@ -440,7 +614,7 @@ class _LeaderTickerState extends ConsumerState<_LeaderTicker>
       if (!_fits) setState(() => _fits = true);
       return;
     }
-    _offset = (_offset + dt * _speed) % copy;
+    _offset = (_offset + dt * _speed * f) % copy;
     _scroll.jumpTo(_offset);
   }
 
@@ -457,6 +631,8 @@ class _LeaderTickerState extends ConsumerState<_LeaderTicker>
     final net = ref.watch(showNetProvider);
     final calm = reduceMotion(context);
     final copies = _fits || calm ? 1 : 2;
+    final tag = widget.restTag;
+    final showTag = tag != null && _stopped;
 
     // A category label, then its five funds, numbered.
     final once = <Widget>[
@@ -536,6 +712,7 @@ class _LeaderTickerState extends ConsumerState<_LeaderTicker>
       child: Semantics(
         container: true,
         label: [
+          ?tag,
           for (final entry in widget.top.entries)
             '${t(entry.key.shortKey)}: ${[for (final l in entry.value) '${l.fund.name} ${l.shown(net).toStringAsFixed(2)}%'].join(', ')}',
         ].join('. '),
@@ -544,16 +721,322 @@ class _LeaderTickerState extends ConsumerState<_LeaderTicker>
           onPointerDown: (_) => _held = true,
           onPointerUp: (_) => _held = false,
           onPointerCancel: (_) => _held = false,
-          child: SingleChildScrollView(
-            controller: _scroll,
-            scrollDirection: Axis.horizontal,
-            // Under reduced motion nothing moves, so the user scrolls it.
-            physics: calm
-                ? const BouncingScrollPhysics()
-                : const NeverScrollableScrollPhysics(),
-            child: Row(children: [for (var k = 0; k < copies; k++) ...once]),
+          child: Stack(
+            children: [
+              AnimatedOpacity(
+                opacity: showTag ? 0.62 : 1,
+                duration: const Duration(milliseconds: 800),
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  scrollDirection: Axis.horizontal,
+                  // Under reduced motion nothing moves, so the user scrolls it.
+                  physics: calm
+                      ? const BouncingScrollPhysics()
+                      : const NeverScrollableScrollPhysics(),
+                  child: Row(
+                    children: [for (var k = 0; k < copies; k++) ...once],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: AnimatedSlide(
+                    offset: showTag ? Offset.zero : const Offset(-1.1, 0),
+                    duration: const Duration(milliseconds: 550),
+                    curve: Curves.easeOutBack,
+                    child: AnimatedOpacity(
+                      opacity: showTag ? 1 : 0,
+                      duration: const Duration(milliseconds: 300),
+                      child: _CloseTag(text: tag ?? ''),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// "FRI CLOSE": pinned at the tape's left edge over a fade of the page colour.
+class _CloseTag extends StatelessWidget {
+  const _CloseTag({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          stops: const [0.72, 1],
+          colors: [c.bg, c.bg.withValues(alpha: 0)],
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 0, 22, 0),
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.bg,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: c.line2),
+            ),
+            child: Text(
+              text,
+              style: TextStyle(
+                color: c.muted,
+                fontFamily: fructaFonts.mono,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.8,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Markets rest: what idle money still earns while the market is shut ─────
+/// Money market funds accrue every calendar day, so a weekend or holiday is
+/// not dead money. The card prices that for a round example amount in the top
+/// KES money market fund on the app's rate basis. It never uses the user's own
+/// balance: Today keeps portfolio values to the summary line.
+class _MarketsRestCard extends ConsumerStatefulWidget {
+  const _MarketsRestCard();
+
+  @override
+  ConsumerState<_MarketsRestCard> createState() => _MarketsRestCardState();
+}
+
+class _MarketsRestCardState extends ConsumerState<_MarketsRestCard> {
+  bool _why = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    final top = ref.watch(todayTopProvider)[TodayCategory.mmfKes];
+    if (top == null || top.isEmpty) return const SizedBox.shrink();
+    final best = top.first;
+    final net = ref.watch(showNetProvider);
+    final session = ref.watch(marketSessionProvider);
+    // The clock, not the session, so "so far" moves while the card is open.
+    final now = ref.watch(nairobiClockProvider);
+    final amount = ref
+        .watch(remoteConfigProvider)
+        .number('today.rest_example_kes', 100000);
+
+    final days = session.closedDays;
+    if (days.isEmpty) return const SizedBox.shrink();
+    final rate = best.shown(net);
+    final perDay = amount * rate / 100 / 365;
+    final total = perDay * days.length;
+    final span = days.length * const Duration(days: 1).inMinutes;
+    final gone = now.difference(days.first).inMinutes.clamp(0, span);
+    final frac = gone / span;
+
+    final weekendOnly = days.every((d) => d.weekday > DateTime.friday);
+    final spanLabel = days.length == 1
+        ? t('today.rest.today')
+        : weekendOnly
+        ? t('today.rest.weekend')
+        : t('today.rest.days', {'n': '${days.length}'});
+    final marks = days.length == 1 && session.holidayName != null
+        ? [session.holidayName!]
+        : [for (final d in days) shortDay(d)];
+    final calm = reduceMotion(context);
+
+    String kes(double v) => 'KES ${groupedAmount(v, decimals: 2)}';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(18, 16, 16, 16),
+        decoration: BoxDecoration(
+          color: c.s1,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: c.line),
+        ),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(begin: calm ? 1.0 : 0.0, end: 1.0),
+          duration: calm ? Duration.zero : const Duration(milliseconds: 1400),
+          curve: Curves.easeOutCubic,
+          builder: (context, v, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.bedtime_outlined,
+                      size: 17,
+                      color: c.accentInk,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      t('today.rest.title'),
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: t('today.rest.whyLabel'),
+                    onPressed: () => setState(() => _why = !_why),
+                    icon: Icon(Icons.info_outline, size: 19, color: c.muted),
+                  ),
+                ],
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 250),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: _why
+                    ? Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(top: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.s2,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          t('today.rest.why'),
+                          style: TextStyle(
+                            color: c.muted,
+                            fontSize: 13,
+                            height: 1.45,
+                          ),
+                        ),
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.end,
+                spacing: 8,
+                children: [
+                  Text(
+                    kes(total * v),
+                    style: fructaFonts.numeric(
+                      color: c.text,
+                      size: 40,
+                      letterSpacing: -1.4,
+                      height: 1,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      spanLabel,
+                      style: TextStyle(color: c.muted, fontSize: 14),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                t('today.rest.on', {
+                  'amount': withCommas(amount),
+                  'fund': _tickerName(best.fund.name),
+                  'rate': rate.toStringAsFixed(2),
+                  'basis': net ? t('today.rest.net') : t('today.rest.gross'),
+                }),
+                style: TextStyle(color: c.muted, fontSize: 12.5),
+              ),
+              const SizedBox(height: 16),
+              _RestBar(fill: frac * v, segments: days.length),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  for (final m in marks)
+                    Expanded(
+                      child: Text(
+                        m,
+                        style: TextStyle(color: c.faint, fontSize: 11.5),
+                      ),
+                    ),
+                  Text(
+                    t('today.rest.soFar', {'v': kes(total * frac * v)}),
+                    style: fructaFonts.numeric(
+                      color: c.up,
+                      size: 12.5,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The closure as a track: filled to now, with a notch between days.
+class _RestBar extends StatelessWidget {
+  const _RestBar({required this.fill, required this.segments});
+
+  final double fill;
+  final int segments;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    return SizedBox(
+      height: 8,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final w = box.maxWidth;
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  color: c.s2,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              Container(
+                width: w * fill.clamp(0.0, 1.0),
+                decoration: BoxDecoration(
+                  color: c.up,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              for (var i = 1; i < segments; i++)
+                Positioned(
+                  left: w * i / segments - 1,
+                  top: -3,
+                  bottom: -3,
+                  child: Container(width: 2, color: c.s1),
+                ),
+            ],
+          );
+        },
       ),
     );
   }

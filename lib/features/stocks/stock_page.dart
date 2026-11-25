@@ -11,6 +11,7 @@ import '../../data/snapshot_providers.dart';
 import '../alerts/alerts_page.dart';
 import 'brokers_page.dart';
 import 'widgets/broker_row.dart';
+import 'widgets/nse_session_strip.dart';
 import 'widgets/stock_chart.dart';
 
 /// Stock detail. Mirrors the fund detail shape (identity, hero figure, stat
@@ -99,6 +100,8 @@ class StockPage extends ConsumerWidget {
             children: [
               _identity(context, s, tint),
               _hero(context, s),
+              // The price names its session; the NSE's state sits beside it.
+              if (s.hasPrice) StockSessionChips(priceAsOf: s.priceAsOf),
               if (s.about != null) _about(context, s),
               if (!s.hasPrice) _noPriceNote(context),
               if (s.hasPrice) _statTriad(context, s),

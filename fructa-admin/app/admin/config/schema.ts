@@ -11,7 +11,7 @@
 // adding a key never requires touching this file, it just gets a nicer editor
 // when you describe it here.
 
-export type FieldKind = "rate" | "flag" | "text" | "stringList" | "table" | "json" | "number";
+export type FieldKind = "rate" | "flag" | "text" | "stringList" | "table" | "json" | "number" | "holidays";
 
 export interface TableColumn {
   key: string; // property name on each row object
@@ -42,7 +42,8 @@ export type Field =
       totalFromColumn?: string;
     })
   | (Base & { kind: "json" }) // free-form, current behaviour
-  | (Base & { kind: "number"; unit?: string; min?: number; max?: number; step?: number }); // plain JSON number
+  | (Base & { kind: "number"; unit?: string; min?: number; max?: number; step?: number }) // plain JSON number
+  | (Base & { kind: "holidays" }); // JSON array of { date, name, kind, confirmed }
 
 // ── The registry ──────────────────────────────────────────────────────────
 
@@ -297,6 +298,24 @@ export const CONFIG_SCHEMA: Record<string, Field> = {
       ],
     },
   },
+
+  // Market calendar. Weekends and NSE hours (9:00 to 15:00) are built into the
+  // app; this lists only the extra closed days. Idd dates follow the moon
+  // sighting, so they sit as expected until the gazette lands, and only a
+  // confirmed row closes the market in the app.
+  "market.holidays": {
+    kind: "holidays",
+    group: "Market calendar",
+    label: "Public holidays",
+    help: "Days the NSE is closed on top of weekends. Today shows Closed, the ticker holds the last close and the stocks strip names the next open. Only confirmed rows count.",
+    seed: [
+      { date: "2026-10-20", name: "Mashujaa Day", kind: "fixed", confirmed: true },
+      { date: "2026-12-12", name: "Jamhuri Day", kind: "fixed", confirmed: true },
+      { date: "2026-12-25", name: "Christmas Day", kind: "fixed", confirmed: true },
+      { date: "2026-12-26", name: "Boxing Day", kind: "fixed", confirmed: true },
+      { date: "2027-01-01", name: "New Year's Day", kind: "fixed", confirmed: true },
+    ],
+  },
 };
 
 // Groups render in this order; anything else falls after, alphabetically.
@@ -304,6 +323,7 @@ export const GROUP_ORDER = [
   "Benchmarks",
   "Feature flags",
   "Market (CMA)",
+  "Market calendar",
   "Statements",
   "Pro tuning",
   "Search",
@@ -361,7 +381,23 @@ export function fieldFor(row: { key: string; value: unknown }): Field {
 
 export type RateModel = { rate: string; as_of: string; source: string };
 export type TableModel = { as_of: string; source: string; rows: Record<string, string>[] };
-export type Model = RateModel | TableModel | boolean | string | string[];
+export type HolidayKind = "fixed" | "moon" | "declared";
+export type HolidayRow = { date: string; name: string; kind: HolidayKind; confirmed: boolean };
+export type HolidayModel = { holidays: HolidayRow[] };
+export type Model = RateModel | TableModel | HolidayModel | boolean | string | string[];
+
+const HOLIDAY_KINDS: HolidayKind[] = ["fixed", "moon", "declared"];
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Rows in date order, so the stored array and the editor agree. */
+export function sortHolidays(rows: HolidayRow[]): HolidayRow[] {
+  return [...rows].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+/** Noon UTC keeps a YYYY-MM-DD on its own calendar day in any time zone. */
+export function holidayDay(iso: string): Date {
+  return new Date(iso + "T12:00:00Z");
+}
 
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -402,6 +438,20 @@ export function parseModel(field: Field, value: unknown): Model {
       return typeof value === "string" ? value : JSON.stringify(value, null, 2);
     case "number":
       return typeof value === "number" ? String(value) : "";
+    case "holidays": {
+      const arr = Array.isArray(value) ? value : [];
+      const rows: HolidayRow[] = [];
+      for (const r of arr) {
+        const o = asRecord(r);
+        if (typeof o.date !== "string" || typeof o.name !== "string") continue;
+        const kind = HOLIDAY_KINDS.includes(o.kind as HolidayKind) ? (o.kind as HolidayKind) : "fixed";
+        // Same rule as the app: a missing flag reads as confirmed, except for a
+        // moon-sighting date, which must be confirmed explicitly.
+        const confirmed = typeof o.confirmed === "boolean" ? o.confirmed : kind !== "moon";
+        rows.push({ date: o.date, name: o.name, kind, confirmed });
+      }
+      return { holidays: sortHolidays(rows) };
+    }
   }
 }
 
@@ -422,6 +472,8 @@ export function defaultModel(field: Field): Model {
       return "";
     case "number":
       return "";
+    case "holidays":
+      return { holidays: [] };
   }
 }
 
@@ -464,6 +516,15 @@ export function serializeValue(field: Field, model: Model): string {
       return model as string; // raw, actions.ts parses JSON-or-text
     case "number":
       return JSON.stringify(Number(model as string));
+    case "holidays":
+      return JSON.stringify(
+        sortHolidays((model as HolidayModel).holidays).map((r) => ({
+          date: r.date,
+          name: r.name.trim(),
+          kind: r.kind,
+          confirmed: r.confirmed,
+        })),
+      );
   }
 }
 
@@ -513,6 +574,24 @@ export function validate(field: Field, model: Model): Validity {
       if (!Number.isFinite(n)) return { ok: false, msg: "That isn't a number." };
       if (field.min != null && n < field.min) return { ok: false, msg: `Use ${field.min} or more.` };
       if (field.max != null && n > field.max) return { ok: false, msg: `Use ${field.max} or less.` };
+      return { ok: true };
+    }
+    case "holidays": {
+      const rows = (model as HolidayModel).holidays;
+      const seen = new Set<string>();
+      for (const r of rows) {
+        if (!ISO_DAY.test(r.date) || Number.isNaN(holidayDay(r.date).getTime()))
+          return { ok: false, msg: `${r.date || "A row"} is not a date.` };
+        if (!r.name.trim()) return { ok: false, msg: `${r.date}: add a name.` };
+        if (seen.has(r.date)) return { ok: false, msg: `${r.date} is listed twice.` };
+        seen.add(r.date);
+      }
+      // Kenya moves a Sunday holiday to the Monday. Flag it, never assume it.
+      for (const r of rows) {
+        if (!r.confirmed || holidayDay(r.date).getUTCDay() !== 0) continue;
+        const mon = new Date(holidayDay(r.date).getTime() + 86400000).toISOString().slice(0, 10);
+        if (!seen.has(mon)) return { ok: true, warn: `${r.name} falls on a Sunday. Add ${mon} if the Monday is gazetted.` };
+      }
       return { ok: true };
     }
     case "json": {

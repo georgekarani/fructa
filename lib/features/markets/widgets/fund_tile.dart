@@ -11,6 +11,7 @@ import '../../../data/models/fund.dart';
 import '../../../data/snapshot_providers.dart';
 import '../../wrap/wrap_engine.dart';
 import '../../wrap/wrap_viewer.dart';
+import 'list_scroll_state.dart';
 
 /// One fund in the Markets list.
 ///
@@ -86,6 +87,9 @@ class FundTile extends ConsumerWidget {
     final spark = f.showsYield ? f.spark : const <double>[];
     final trend = spark.length >= 2 ? spark.last - spark.first : 0.0;
     final agrees = d == null || trend == 0 || (d > 0) == (trend > 0);
+    // Ranks while the list moves, badges while it rests at the top.
+    final scroll = ref.watch(marketsListScrollProvider);
+    final badge = selectable ? null : ref.watch(weeklyWrapProvider).badges[f.id];
 
     return Material(
       color: selected ? c.accentSoft : c.bg.withValues(alpha: 0),
@@ -102,14 +106,23 @@ class FundTile extends ConsumerWidget {
                 child: Row(
                   children: [
                     if (rank != null)
-                      SizedBox(
-                        width: 22,
-                        child: Text(
-                          '$rank',
-                          style: fructaFonts.numeric(
-                            color: rank! <= 3 ? c.accentInk : c.faint,
-                            size: 12,
-                            weight: FontWeight.w600,
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 280),
+                        curve: Curves.easeOutCubic,
+                        width: scroll.scrolling ? 22 : 0,
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 220),
+                          opacity: scroll.scrolling ? 1 : 0,
+                          child: Text(
+                            '$rank',
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.visible,
+                            style: fructaFonts.numeric(
+                              color: rank! <= 3 ? c.accentInk : c.faint,
+                              size: 12,
+                              weight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ),
@@ -133,12 +146,24 @@ class FundTile extends ConsumerWidget {
                             ),
                           ),
                           // A medal from this week's wrap, tap to open its story.
-                          if (!selectable)
-                            if (ref.watch(weeklyWrapProvider).badges[f.id]
-                                case final b?) ...[
-                              const SizedBox(height: 5),
-                              _Badge(badge: b),
-                            ],
+                          // Folds away while the list moves and comes back
+                          // with it settled at the top.
+                          if (badge != null)
+                            AnimatedSize(
+                              duration: const Duration(milliseconds: 300),
+                              curve: Curves.easeOutCubic,
+                              alignment: Alignment.topLeft,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 220),
+                                opacity: scroll.showBadges ? 1 : 0,
+                                child: scroll.showBadges
+                                    ? Padding(
+                                        padding: const EdgeInsets.only(top: 5),
+                                        child: _Badge(badge: badge),
+                                      )
+                                    : const SizedBox(width: double.infinity),
+                              ),
+                            ),
                         ],
                       ),
                     ),

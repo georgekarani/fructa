@@ -4,6 +4,8 @@ import 'package:fructa/data/snapshot_providers.dart';
 
 import '../../../core/i18n.dart';
 import '../../../core/theme.dart';
+import '../../../data/market_session.dart';
+import '../../stocks/widgets/nse_session_strip.dart';
 import '../markets_controller.dart';
 
 /// Sector sub-filter under the Stocks tab. The exact sibling of
@@ -73,6 +75,7 @@ class StockSortPills extends ConsumerWidget {
     final c = context.c;
     final active = ref.watch(effectiveStockSortProvider);
     final pricesLive = ref.watch(stockPricesLiveProvider);
+    final board = ref.watch(stockBoardDateProvider);
 
     final options = <StockSort>[
       // Ranking by day move needs a licensed price. No price, no pill.
@@ -103,7 +106,7 @@ class StockSortPills extends ConsumerWidget {
                 border: Border.all(color: on ? c.accent : c.line),
               ),
               child: Text(
-                s.label,
+                s == StockSort.movers ? moversLabel(board) : s.label,
                 style: TextStyle(
                   color: on ? c.onAccent : c.muted,
                   fontSize: 13.5,

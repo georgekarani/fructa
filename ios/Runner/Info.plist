@@ -37,6 +37,8 @@
 	<false/>
 	<key>GIDClientID</key>
 	<string>665013279649-4blh319j6qg41jpv552s84pplgv6vj7v.apps.googleusercontent.com</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSFaceIDUsageDescription</key>

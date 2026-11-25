@@ -258,6 +258,9 @@ final weeklyWrapProvider = Provider.autoDispose<WeeklyWrap>((ref) {
     'stable': ('wrap.badge.stable', WrapTone.info),
     'moving_up': ('wrap.badge.movingUp', WrapTone.up),
     'leader': ('wrap.badge.top', WrapTone.accent),
+    // The floor story each fund group keeps: its top rate.
+    'top': ('wrap.badge.top', WrapTone.accent),
+    'drop': ('wrap.badge.drop', WrapTone.down),
   };
   final badges = <String, FundBadge>{};
   for (var i = 0; i < server.slides.length; i++) {

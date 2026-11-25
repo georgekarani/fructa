@@ -3,11 +3,13 @@
 import { useState } from "react";
 import {
   type Field,
+  type HolidayModel,
   type Model,
   type RateModel,
   type TableModel,
   validate,
 } from "./schema";
+import { HolidaysEditor } from "./HolidaysEditor";
 import {
   CONSUMERS,
   KIND_LABEL,
@@ -507,6 +509,7 @@ export function Detail({
         {field.kind === "stringList" && <ChipsEditor model={model as string[]} onChange={onChange} />}
         {field.kind === "table" && <TableEditor field={field} model={model as TableModel} onChange={onChange} />}
         {field.kind === "json" && <JsonEditor model={model as string} onChange={onChange} />}
+        {field.kind === "holidays" && <HolidaysEditor model={model as HolidayModel} onChange={onChange} />}
         {field.kind === "number" && (
           <div className="flex max-w-[260px] items-center gap-2">
             <input

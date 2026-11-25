@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -103,6 +105,22 @@ class DriveBackupService {
   bool _inited = false;
   String? _email;
 
+  /// The account from the last interactive sign-in this app session. Reused,
+  /// so a second request never goes back through the account picker.
+  GoogleSignInAccount? _account;
+
+  /// The last access token and when it was issued. Google's tokens live an
+  /// hour; reusing one for 45 minutes keeps a burst of auto backups (one per
+  /// holding edit) to a single authorization call.
+  String? _cachedToken;
+  DateTime? _cachedAt;
+  static const _tokenTtl = Duration(minutes: 45);
+
+  /// When a silent attempt last came back empty. Auto backup then stays quiet
+  /// for a while instead of asking Google again on every holding edit.
+  DateTime? _silentMissAt;
+  static const _silentBackoff = Duration(minutes: 10);
+
   /// The connected account label, or null when not connected. Populated by any
   /// successful token fetch, so the Settings line can read it back.
   String? get email => _email;
@@ -116,34 +134,85 @@ class DriveBackupService {
     _inited = true;
   }
 
-  /// A bearer token for the Drive scope. When [interactive] is false this only
-  /// uses the silent paths and returns null if a prompt would be required, so it
-  /// is safe to call at launch without throwing a picker in the user's face.
+  String _keep(GoogleSignInClientAuthorization authz) {
+    _cachedToken = authz.accessToken;
+    _cachedAt = DateTime.now();
+    _silentMissAt = null;
+    return authz.accessToken;
+  }
+
+  /// A bearer token for the Drive scopes.
+  ///
+  /// [interactive] false must never put UI on screen: it runs from auto backup,
+  /// in the background of whatever the user is doing. On Android
+  /// `attemptLightweightAuthentication()` is NOT silent. It goes through
+  /// Credential Manager, which shows the "Choose a saved sign-in" sheet when
+  /// the phone holds more than one authorized Google account. Calling it on
+  /// every holding edit and every daily run is what kept that sheet popping
+  /// over Today. So the silent path asks only the authorization client, which
+  /// returns a token for scopes already granted and null otherwise, and the
+  /// lightweight call is kept to iOS, where it restores the session quietly.
   Future<String?> _token({required bool interactive}) async {
+    final cachedAt = _cachedAt;
+    if (_cachedToken != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _tokenTtl) {
+      return _cachedToken;
+    }
     await _ensureInit();
     final gsi = GoogleSignIn.instance;
 
-    GoogleSignInAccount? account = await gsi.attemptLightweightAuthentication();
+    if (!interactive) {
+      final miss = _silentMissAt;
+      if (miss != null && DateTime.now().difference(miss) < _silentBackoff) {
+        return null;
+      }
+      try {
+        final account = _account;
+        var authz = account != null
+            ? await account.authorizationClient.authorizationForScopes(_scopes)
+            : await gsi.authorizationClient.authorizationForScopes(_scopes);
+        if (authz == null &&
+            account == null &&
+            defaultTargetPlatform == TargetPlatform.iOS) {
+          final restored = await gsi.attemptLightweightAuthentication();
+          if (restored != null) {
+            _account = restored;
+            _email = restored.email;
+            authz = await restored.authorizationClient.authorizationForScopes(
+              _scopes,
+            );
+          }
+        }
+        if (authz == null) {
+          _silentMissAt = DateTime.now();
+          return null;
+        }
+        return _keep(authz);
+      } on GoogleSignInException {
+        _silentMissAt = DateTime.now();
+        return null;
+      }
+    }
+
+    // Interactive: the user tapped Connect or Back up now, so a picker is
+    // expected. Reuse this session's account before asking again.
+    GoogleSignInAccount? account = _account;
     if (account == null) {
-      if (!interactive || !gsi.supportsAuthenticate()) return null;
+      if (!gsi.supportsAuthenticate()) return null;
       try {
         account = await gsi.authenticate();
       } on GoogleSignInException catch (e) {
         throw _signInError(e);
       }
     }
-    // No null guard here on purpose. authenticate() returns a non-nullable
-    // account and throws GoogleSignInException when the user backs out, which
-    // the catch above already turns into DriveCancelled. So past this point the
-    // account exists, and flow analysis knows it. The guards that used to sit
-    // here were unreachable, which the analyzer reported as dead_code.
+    _account = account;
 
     GoogleSignInClientAuthorization? authz = await account.authorizationClient
         .authorizationForScopes(_scopes);
     if (authz == null) {
-      // Silent authorization came back empty, so consent has not been given for
-      // these scopes yet. Only a prompt can fix that.
-      if (!interactive) return null;
+      // Consent has not been given for these scopes yet. Only a prompt can
+      // fix that, and this path is allowed one.
       try {
         authz = await account.authorizationClient.authorizeScopes(_scopes);
       } on GoogleSignInException catch (e) {
@@ -151,9 +220,8 @@ class DriveBackupService {
       }
     }
 
-    // Same reasoning: authorizeScopes() is non-nullable and throws on refusal.
     _email = account.email;
-    return authz.accessToken;
+    return _keep(authz);
   }
 
   /// True when a Drive token can be obtained silently (already connected).
@@ -185,6 +253,10 @@ class DriveBackupService {
       /* already gone */
     }
     _email = null;
+    _account = null;
+    _cachedToken = null;
+    _cachedAt = null;
+    _silentMissAt = null;
   }
 
   Map<String, String> _authHeader(String token) => {

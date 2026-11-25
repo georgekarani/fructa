@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/i18n.dart';
 import '../../../core/theme.dart';
 import '../../../core/theme_controller.dart';
+import '../../../core/widgets/rate_basis_toggle.dart';
 
 /// Appearance controls  the payoff of A1. Mode segmented control + accent
 /// swatch row, both driving [themeControllerProvider]. Changes animate because
@@ -16,20 +18,24 @@ class AppearanceSection extends ConsumerWidget {
     final app = ref.watch(themeControllerProvider);
     final ctrl = ref.read(themeControllerProvider.notifier);
 
+    Widget label(String text) => Text(
+      text,
+      style: TextStyle(
+        fontSize: 11,
+        letterSpacing: 0.8,
+        fontWeight: FontWeight.w600,
+        color: c.faint,
+      ),
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        label(t('you.theme')),
+        const SizedBox(height: 10),
         _ModeSegmented(mode: app.mode, onChanged: ctrl.setMode),
-        const SizedBox(height: 16),
-        Text(
-          'ACCENT',
-          style: TextStyle(
-            fontSize: 11,
-            letterSpacing: 0.8,
-            fontWeight: FontWeight.w600,
-            color: c.faint,
-          ),
-        ),
+        const SizedBox(height: 18),
+        label(t('settings.accent')),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -44,17 +50,17 @@ class AppearanceSection extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 18),
-        Text(
-          'TEXT SIZE',
-          style: TextStyle(
-            fontSize: 11,
-            letterSpacing: 0.8,
-            fontWeight: FontWeight.w600,
-            color: c.faint,
-          ),
-        ),
+        label(t('you.textSize')),
         const SizedBox(height: 10),
         _TextSizeSegmented(scale: app.textScale, onChanged: ctrl.setTextScale),
+        const SizedBox(height: 18),
+        // Gross or net, app-wide. Lives with the other ways the app looks.
+        Row(
+          children: [
+            Expanded(child: label(t('you.basisLabel'))),
+            const RateBasisToggle(),
+          ],
+        ),
       ],
     );
   }

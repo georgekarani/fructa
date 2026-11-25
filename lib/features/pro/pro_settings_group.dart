@@ -7,7 +7,6 @@ import '../../core/analytics.dart';
 import '../../core/config.dart';
 import '../../core/i18n.dart';
 import '../../core/theme.dart';
-import '../../core/widgets/kit.dart';
 import '../../data/pro/pro_providers.dart';
 import '../../data/pro/pro_service.dart';
 import 'pro_widgets.dart';
@@ -103,47 +102,250 @@ class _ProSettingsGroupState extends ConsumerState<ProSettingsGroup> {
     if (!ref.watch(proEnabledProvider) && !ref.watch(isProProvider)) {
       return const SizedBox.shrink();
     }
-
-    final c = context.c;
     final s = ref.watch(proProvider);
-
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: SettingsGroup(
-        children: [
-          SettingsRow(
-            icon: Icons.workspace_premium_outlined,
-            iconTint: s.billingIssue ? c.down : c.accent,
-            // Subscribers see their membership, never the word Pro.
-            title: t(s.active ? 'you.membership' : 'you.pro.title'),
-            sub: _statusLine(s),
-            trailing: s.active
-                ? Icon(Icons.open_in_new, color: c.faint, size: 18)
-                : const ProBadge(),
-            onTap: s.active
-                ? () => _manage(s)
-                : () => openPaywall(context, source: 'settings'),
-          ),
-          SettingsRow(
-            icon: Icons.restore,
-            iconTint: c.accent,
-            title: t('you.restore'),
-            sub: t('you.restoreSub'),
-            showDivider: false,
-            trailing: _restoring
-                ? SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: c.accent,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      child: s.active ? _member(context, s) : _pitch(context),
+    );
+  }
+
+  /// Subscribers: one quiet row. Their membership, never the word Pro.
+  Widget _member(BuildContext context, ProState s) {
+    final c = context.c;
+    final tone = s.billingIssue ? c.down : c.accent;
+    return Material(
+      color: c.s1,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: s.billingIssue ? c.down : c.line),
+      ),
+      child: InkWell(
+        onTap: () => _manage(s),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  gradient: _accentGradient(tone),
+                ),
+                child: Icon(
+                  Icons.workspace_premium_outlined,
+                  size: 21,
+                  color: s.billingIssue ? c.s1 : c.onAccent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      t('you.membership'),
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  )
-                : null,
-            onTap: _restoring ? null : _restore,
+                    const SizedBox(height: 2),
+                    Text(
+                      _statusLine(s),
+                      style: TextStyle(
+                        color: s.billingIssue ? c.down : c.muted,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                t('you.manage'),
+                style: TextStyle(
+                  color: c.accentInk,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.open_in_new, size: 16, color: c.faint),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Free users: the plan as a card in the accent's own gradient, the four
+  /// things it adds as chips, and the two actions. No paragraph of copy.
+  Widget _pitch(BuildContext context) {
+    final c = context.c;
+    final ink = c.onAccent;
+    final chips = [
+      t('you.pro.chip.week'),
+      t('you.pro.chip.statements'),
+      t('you.pro.chip.alerts'),
+      t('you.pro.chip.reports'),
+    ];
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: _accentGradient(c.accent),
+        boxShadow: [
+          BoxShadow(
+            color: c.accent.withValues(alpha: 0.28),
+            blurRadius: 30,
+            offset: const Offset(0, 14),
+          ),
+        ],
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            right: -60,
+            top: -70,
+            child: IgnorePointer(
+              child: Container(
+                width: 220,
+                height: 220,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      c.s1.withValues(alpha: 0.45),
+                      c.s1.withValues(alpha: 0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.auto_awesome_rounded, size: 18, color: ink),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        t('you.pro.title'),
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      t('you.pro.kicker'),
+                      style: TextStyle(
+                        color: ink.withValues(alpha: 0.85),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final chip in chips)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: ink.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          chip,
+                          style: TextStyle(
+                            color: ink,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Material(
+                      color: ink,
+                      shape: const StadiumBorder(),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => openPaywall(context, source: 'settings'),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 12,
+                          ),
+                          child: Text(
+                            t('you.pro.try'),
+                            style: TextStyle(
+                              color: c.accent,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    TextButton(
+                      onPressed: _restoring ? null : _restore,
+                      child: _restoring
+                          ? SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: ink,
+                              ),
+                            )
+                          : Text(
+                              t('you.pro.restoreShort'),
+                              style: TextStyle(
+                                color: ink.withValues(alpha: 0.9),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
+}
+
+/// The accent as a lit surface: a lighter top, the accent, a deeper bottom.
+/// Shallow on purpose, so the accent's own text colour reads across all of it.
+LinearGradient _accentGradient(Color accent) {
+  final h = HSLColor.fromColor(accent);
+  Color at(double l) => h.withLightness(l.clamp(0.0, 1.0)).toColor();
+  return LinearGradient(
+    begin: const Alignment(-0.6, -1),
+    end: const Alignment(0.6, 1),
+    colors: [at(h.lightness + 0.1), accent, at(h.lightness * 0.8)],
+    stops: const [0, 0.5, 1],
+  );
 }

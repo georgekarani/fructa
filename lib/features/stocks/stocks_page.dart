@@ -5,9 +5,11 @@ import '../../core/i18n.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/fund_logo.dart';
 import '../../data/models/stock.dart';
+import '../../data/market_session.dart';
 import '../../data/snapshot_providers.dart';
 import 'stock_page.dart';
 import 'widgets/nse_header.dart';
+import 'widgets/nse_session_strip.dart';
 
 /// Stocks list. The tile is a deliberate sibling of `FundTile`: same shell
 /// (Material + r16 + hairline), same logo/rank/name/meta/spark/figure rhythm,
@@ -114,6 +116,9 @@ class _StocksPageState extends ConsumerState<StocksPage> {
                     ),
                   ),
                 ),
+                // Today's state and the session the prices belong to. Above
+                // the quarterly card, never merged into it.
+                if (pricesLive) const NseSessionStrip(),
                 const NseHeaderCard(),
                 if (!pricesLive) _noPriceNote(context),
                 const SizedBox(height: 12),
@@ -256,6 +261,7 @@ class _StocksPageState extends ConsumerState<StocksPage> {
 
   Widget _sortPills(BuildContext context, bool pricesLive, _Sort active) {
     final c = context.c;
+    final board = ref.watch(stockBoardDateProvider);
     final options = <_Sort>[
       // Ranking by day move needs a licensed price. No price, no pill.
       if (pricesLive) _Sort.movers,
@@ -283,7 +289,7 @@ class _StocksPageState extends ConsumerState<StocksPage> {
                 border: Border.all(color: on ? c.accent : c.line),
               ),
               child: Text(
-                s.label,
+                s == _Sort.movers ? moversLabel(board) : s.label,
                 style: TextStyle(
                   color: on ? c.onAccent : c.muted,
                   fontSize: 13.5,

@@ -94,9 +94,17 @@ class _AlertsPageState extends ConsumerState<AlertsPage> {
 
 /// The four smart-alert switches. Pro; while Pro is off remotely they are open
 /// to everyone, as elsewhere.
-class _SmartSettings extends ConsumerWidget {
+/// The four smart alert switches. Short labels only; each threshold and the
+/// card's own explanation sit behind an info tap, so the page reads as a list
+/// of switches rather than a page of fine print.
+class _SmartSettings extends ConsumerStatefulWidget {
   const _SmartSettings();
 
+  @override
+  ConsumerState<_SmartSettings> createState() => _SmartSettingsState();
+}
+
+class _SmartSettingsState extends ConsumerState<_SmartSettings> {
   static const _rows = [
     (
       SmartAlertType.underpaid,
@@ -116,8 +124,45 @@ class _SmartSettings extends ConsumerWidget {
     ),
   ];
 
+  /// The note currently open: 'card' for the card's own, or a row's label key.
+  String? _open;
+
+  void _toggle(String id) => setState(() => _open = _open == id ? null : id);
+
+  Widget _note(fructaColors c, String text, bool open) => AnimatedSize(
+    duration: const Duration(milliseconds: 220),
+    curve: Curves.easeOutCubic,
+    alignment: Alignment.topCenter,
+    child: open
+        ? Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: c.s2,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              text,
+              style: TextStyle(color: c.muted, fontSize: 13, height: 1.45),
+            ),
+          )
+        : const SizedBox(width: double.infinity),
+  );
+
+  Widget _info(fructaColors c, String id, String label) => IconButton(
+    tooltip: label,
+    visualDensity: VisualDensity.compact,
+    onPressed: () => _toggle(id),
+    icon: Icon(
+      _open == id ? Icons.info_rounded : Icons.info_outline_rounded,
+      size: 18,
+      color: _open == id ? c.accentInk : c.faint,
+    ),
+  );
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final c = context.c;
     final unlocked = ref.watch(proAccessProvider);
     final prefs = ref.watch(smartAlertPrefsProvider);
@@ -134,7 +179,7 @@ class _SmartSettings extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 2),
               child: Row(
                 children: [
                   Expanded(
@@ -148,41 +193,50 @@ class _SmartSettings extends ConsumerWidget {
                     ),
                   ),
                   if (!unlocked) const ProBadge(),
+                  _info(c, 'card', t('alerts.smart.title')),
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Text(
-                t('alerts.smart.sub'),
-                style: TextStyle(color: c.muted, fontSize: 13, height: 1.4),
-              ),
-            ),
-            for (final r in _rows)
-              SwitchListTile.adaptive(
-                value: unlocked && (prefs[r.$1] ?? true),
-                activeTrackColor: c.accent,
-                onChanged: (v) async {
-                  if (!unlocked) {
-                    await ensurePro(context, ref, source: 'smart_alerts');
-                    return;
-                  }
-                  await ref.read(smartAlertPrefsProvider.notifier).set(r.$1, v);
-                },
-                title: Text(
-                  t(r.$2),
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+            _note(c, t('alerts.smart.sub'), _open == 'card'),
+            for (final r in _rows) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 2, 8, 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        t(r.$2),
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    _info(c, r.$2, t(r.$2)),
+                    Switch.adaptive(
+                      value: unlocked && (prefs[r.$1] ?? true),
+                      activeTrackColor: c.accent,
+                      onChanged: (v) async {
+                        if (!unlocked) {
+                          await ensurePro(
+                            context,
+                            ref,
+                            source: 'smart_alerts',
+                          );
+                          return;
+                        }
+                        await ref
+                            .read(smartAlertPrefsProvider.notifier)
+                            .set(r.$1, v);
+                      },
+                    ),
+                  ],
                 ),
-                subtitle: Text(
-                  t(r.$3),
-                  style: TextStyle(color: c.muted, fontSize: 12, height: 1.35),
-                ),
               ),
-            const SizedBox(height: 6),
+              _note(c, t(r.$3), _open == r.$2),
+            ],
+            const SizedBox(height: 8),
           ],
         ),
       ),

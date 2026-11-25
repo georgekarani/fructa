@@ -20,6 +20,7 @@ import '../insure/insure_overlay.dart';
 import '../saccos/sacco_page.dart';
 import '../stocks/stock_page.dart';
 import '../stocks/stocks_page.dart';
+import '../stocks/widgets/nse_session_strip.dart';
 import 'markets_controller.dart';
 import 'search_overlay.dart';
 import '../../core/widgets/app_loader.dart';
@@ -28,6 +29,7 @@ import 'widgets/filter_sheet.dart';
 import 'widgets/fund_tile.dart';
 import 'widgets/fx_context_card.dart';
 import 'widgets/insurance_spotlight.dart';
+import 'widgets/list_scroll_state.dart';
 import 'widgets/locked_leader_note.dart';
 import 'widgets/market_context_card.dart';
 import 'widgets/money_currency_tabs.dart';
@@ -146,200 +148,210 @@ class MarketsPage extends ConsumerWidget {
                     color: c.accent,
                     backgroundColor: c.s1,
                     onRefresh: () => ref.read(ratesProvider.notifier).refresh(),
-                    child: CustomScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      slivers: [
-                        // ── Rates first: the featured fund, then the market
-                        // shape by type. Context (inflation, yield curve) is
-                        // parked at the foot of the page.
-                        if (!compareMode)
-                          const SliverToBoxAdapter(
-                            child: SavedComparisonsSection(),
+                    child: MarketsScrollWatcher(
+                      child: CustomScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          // ── Rates first: the featured fund, then the market
+                          // shape by type. Context (inflation, yield curve) is
+                          // parked at the foot of the page.
+                          if (!compareMode)
+                            const SliverToBoxAdapter(
+                              child: SavedComparisonsSection(),
+                            ),
+                          SliverPersistentHeader(
+                            pinned: true,
+                            delegate: _StreamHeader(
+                              // A pinned persistent header does not re-run build on
+                              // a Theme (inherited) change, so mode/accent switches
+                              // were leaving this header's band + label in the old
+                              // colours until something else forced a rebuild. Feed
+                              // it the live brightness/accent so shouldRebuild can
+                              // fire on the switch. The page itself rebuilds on any
+                              // theme change (it reads context.c above).
+                              brightness: c.brightness,
+                              accentKind: c.accentKind,
+                              compareMode: compareMode,
+                              isStock: isStock,
+                              isSacco: isSacco,
+                              // Currency chips under ANY tab that has more than
+                              // one currency, not just Money Market. A special
+                              // fund is sold in a KES and a USD version exactly as
+                              // an MMF is, and while this was nailed to one tab
+                              // the dollar version had no chip and no way to be
+                              // isolated. tabCurrenciesProvider answers for the
+                              // tab currently selected, so Money Market behaves
+                              // exactly as before and every other tab is finally
+                              // right.
+                              showCcy:
+                                  ref.watch(tabCurrenciesProvider).length > 1,
+                              showSector:
+                                  isStock &&
+                                  ref.watch(stockSectorsProvider).length > 1,
+                            ),
                           ),
-                        SliverPersistentHeader(
-                          pinned: true,
-                          delegate: _StreamHeader(
-                            // A pinned persistent header does not re-run build on
-                            // a Theme (inherited) change, so mode/accent switches
-                            // were leaving this header's band + label in the old
-                            // colours until something else forced a rebuild. Feed
-                            // it the live brightness/accent so shouldRebuild can
-                            // fire on the switch. The page itself rebuilds on any
-                            // theme change (it reads context.c above).
-                            brightness: c.brightness,
-                            accentKind: c.accentKind,
-                            compareMode: compareMode,
-                            isStock: isStock,
-                            isSacco: isSacco,
-                            // Currency chips under ANY tab that has more than
-                            // one currency, not just Money Market. A special
-                            // fund is sold in a KES and a USD version exactly as
-                            // an MMF is, and while this was nailed to one tab
-                            // the dollar version had no chip and no way to be
-                            // isolated. tabCurrenciesProvider answers for the
-                            // tab currently selected, so Money Market behaves
-                            // exactly as before and every other tab is finally
-                            // right.
-                            showCcy:
-                                ref.watch(tabCurrenciesProvider).length > 1,
-                            showSector:
-                                isStock &&
-                                ref.watch(stockSectorsProvider).length > 1,
-                          ),
-                        ),
-                        // The note that must appear when the ranking puts the
-                        // least accessible money on the page at the top of it.
-                        // Hides itself whenever that is not what happened.
-                        if (merged)
-                          const SliverToBoxAdapter(child: LockedLeaderNote()),
-                        if (isSacco)
-                          _saccosSliver(context, saccos, saccoRank)
-                        else if (isStock)
-                          _stocksSliver(context, stocks, stockRank)
-                        else if (merged)
-                          _mergedSliver(
-                            context,
-                            ref,
-                            allRows,
-                            showAll ? 1 << 30 : kFundsInitial,
-                          )
-                        else
-                          stream.when(
-                            loading: () => SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.all(40),
-                                child: Center(child: const AppLoader()),
+                          // The note that must appear when the ranking puts the
+                          // least accessible money on the page at the top of it.
+                          // Hides itself whenever that is not what happened.
+                          if (merged)
+                            const SliverToBoxAdapter(child: LockedLeaderNote()),
+                          // The NSE's state and the session the prices are from.
+                          if (isStock && ref.watch(stockPricesLiveProvider))
+                            const SliverToBoxAdapter(
+                              child: NseSessionStrip(
+                                padding: EdgeInsets.fromLTRB(20, 4, 20, 10),
                               ),
                             ),
-                            error: (e, _) => SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.all(24),
-                                child: Text(
-                                  t('markets.loadError', {'error': '$e'}),
-                                  style: TextStyle(color: c.muted),
+                          if (isSacco)
+                            _saccosSliver(context, saccos, saccoRank)
+                          else if (isStock)
+                            _stocksSliver(context, stocks, stockRank)
+                          else if (merged)
+                            _mergedSliver(
+                              context,
+                              ref,
+                              allRows,
+                              showAll ? 1 << 30 : kFundsInitial,
+                            )
+                          else
+                            stream.when(
+                              loading: () => SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(40),
+                                  child: Center(child: const AppLoader()),
                                 ),
                               ),
-                            ),
-                            data: (funds) => funds.isEmpty
-                                ? SliverToBoxAdapter(
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(40),
-                                      child: Center(
-                                        child: Text(
-                                          t('markets.noMatch'),
-                                          style: TextStyle(color: c.muted),
+                              error: (e, _) => SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Text(
+                                    t('markets.loadError', {'error': '$e'}),
+                                    style: TextStyle(color: c.muted),
+                                  ),
+                                ),
+                              ),
+                              data: (funds) => funds.isEmpty
+                                  ? SliverToBoxAdapter(
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(40),
+                                        child: Center(
+                                          child: Text(
+                                            t('markets.noMatch'),
+                                            style: TextStyle(color: c.muted),
+                                          ),
                                         ),
                                       ),
+                                    )
+                                  : SliverList.separated(
+                                      itemCount: showAll
+                                          ? funds.length
+                                          : (funds.length < kFundsInitial
+                                                ? funds.length
+                                                : kFundsInitial),
+                                      separatorBuilder: (_, _) =>
+                                          const SizedBox.shrink(),
+                                      itemBuilder: (context, i) {
+                                        final f = funds[i];
+                                        return FundTile(
+                                          f,
+                                          rank: i + 1,
+                                          onTap: () => _openFund(context, f),
+                                          selectable: compareMode,
+                                          selected: selection.contains(f.id),
+                                          onToggleSelect: () => ref
+                                              .read(
+                                                compareSelectionProvider
+                                                    .notifier,
+                                              )
+                                              .toggle(f.id),
+                                          brandColor: ref.watch(
+                                            brandColorProvider(f.id),
+                                          ),
+                                          delta: ref.watch(
+                                            fundDeltaProvider(f.id),
+                                          ),
+                                        );
+                                      },
                                     ),
-                                  )
-                                : SliverList.separated(
-                                    itemCount: showAll
-                                        ? funds.length
-                                        : (funds.length < kFundsInitial
-                                              ? funds.length
-                                              : kFundsInitial),
-                                    separatorBuilder: (_, _) =>
-                                        const SizedBox.shrink(),
-                                    itemBuilder: (context, i) {
-                                      final f = funds[i];
-                                      return FundTile(
-                                        f,
-                                        rank: i + 1,
-                                        onTap: () => _openFund(context, f),
-                                        selectable: compareMode,
-                                        selected: selection.contains(f.id),
-                                        onToggleSelect: () => ref
-                                            .read(
-                                              compareSelectionProvider.notifier,
-                                            )
-                                            .toggle(f.id),
-                                        brandColor: ref.watch(
-                                          brandColorProvider(f.id),
-                                        ),
-                                        delta: ref.watch(
-                                          fundDeltaProvider(f.id),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                          ),
-                        if (!isStock &&
-                            !isSacco &&
-                            !showAll &&
-                            (merged ? (allRows.value?.length ?? 0) : total) >
-                                kFundsInitial)
-                          SliverToBoxAdapter(
-                            child: _ShowMoreButton(
-                              count:
-                                  (merged
-                                      ? (allRows.value?.length ?? 0)
-                                      : total) -
-                                  kFundsInitial,
-                              // Records WHICH view was expanded. The moment
-                              // any filter moves, the signature no longer
-                              // matches and the list is short again.
-                              onTap: () =>
-                                  ref
-                                      .read(expandedViewProvider.notifier)
-                                      .state = ref.read(
-                                    marketViewKeyProvider,
-                                  ),
                             ),
-                          ),
-                        // The footnote under the list: its label shows, the
-                        // text opens on tap. Under SACCOs it is the one about
-                        // savings not coming back on demand.
-                        SliverToBoxAdapter(
-                          child: RevealNote(
-                            label: t(
-                              isSacco
-                                  ? 'markets.sacco.aboutLabel'
+                          if (!isStock &&
+                              !isSacco &&
+                              !showAll &&
+                              (merged ? (allRows.value?.length ?? 0) : total) >
+                                  kFundsInitial)
+                            SliverToBoxAdapter(
+                              child: _ShowMoreButton(
+                                count:
+                                    (merged
+                                        ? (allRows.value?.length ?? 0)
+                                        : total) -
+                                    kFundsInitial,
+                                // Records WHICH view was expanded. The moment
+                                // any filter moves, the signature no longer
+                                // matches and the list is short again.
+                                onTap: () =>
+                                    ref
+                                        .read(expandedViewProvider.notifier)
+                                        .state = ref.read(
+                                      marketViewKeyProvider,
+                                    ),
+                              ),
+                            ),
+                          // The footnote under the list: its label shows, the
+                          // text opens on tap. Under SACCOs it is the one about
+                          // savings not coming back on demand.
+                          SliverToBoxAdapter(
+                            child: RevealNote(
+                              label: t(
+                                isSacco
+                                    ? 'markets.sacco.aboutLabel'
+                                    : isStock
+                                    ? 'stocks.aboutLabel'
+                                    : 'markets.aboutLabel',
+                              ),
+                              body: isSacco
+                                  ? t('markets.sacco.about')
                                   : isStock
-                                  ? 'stocks.aboutLabel'
-                                  : 'markets.aboutLabel',
+                                  ? t('stocks.disclaimer')
+                                  : t('markets.disclaimer'),
+                              actionLabel: !isSacco && !isStock
+                                  ? t('markets.aboutMore')
+                                  : null,
+                              onAction: !isSacco && !isStock
+                                  ? () => showYieldsInfoSheet(context)
+                                  : null,
+                              padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
                             ),
-                            body: isSacco
-                                ? t('markets.sacco.about')
-                                : isStock
-                                ? t('stocks.disclaimer')
-                                : t('markets.disclaimer'),
-                            actionLabel: !isSacco && !isStock
-                                ? t('markets.aboutMore')
-                                : null,
-                            onAction: !isSacco && !isStock
-                                ? () => showYieldsInfoSheet(context)
-                                : null,
-                            padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
                           ),
-                        ),
-                        // ── Market context (post-rates): the "beating
-                        // inflation" read, then the currency, then the
-                        // government yield curve, and finally any market news.
-                        //
-                        // The currency card sits inside this block rather than
-                        // beside the USD sub-filter above, because inflation,
-                        // FX and the yield curve are all macro context and none
-                        // of them is a fund ranking. It shares the section
-                        // kicker MarketContextCard already renders.
-                        // Insurance sits after the rates: Markets is a rates page first.
-                        if (hasInsurers && insuranceLaunched)
-                          SliverToBoxAdapter(
-                            child: InsuranceSpotlight(
-                              onTap: () => Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => const InsureOverlay(),
+                          // ── Market context (post-rates): the "beating
+                          // inflation" read, then the currency, then the
+                          // government yield curve, and finally any market news.
+                          //
+                          // The currency card sits inside this block rather than
+                          // beside the USD sub-filter above, because inflation,
+                          // FX and the yield curve are all macro context and none
+                          // of them is a fund ranking. It shares the section
+                          // kicker MarketContextCard already renders.
+                          // Insurance sits after the rates: Markets is a rates page first.
+                          if (hasInsurers && insuranceLaunched)
+                            SliverToBoxAdapter(
+                              child: InsuranceSpotlight(
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const InsureOverlay(),
+                                  ),
                                 ),
                               ),
                             ),
+                          const SliverToBoxAdapter(child: MarketContextCard()),
+                          const SliverToBoxAdapter(child: FxContextSection()),
+                          const SliverToBoxAdapter(child: YieldCurve()),
+                          SliverToBoxAdapter(child: NewsFeed(news)),
+                          SliverToBoxAdapter(
+                            child: SizedBox(height: compareMode ? 160 : 100),
                           ),
-                        const SliverToBoxAdapter(child: MarketContextCard()),
-                        const SliverToBoxAdapter(child: FxContextSection()),
-                        const SliverToBoxAdapter(child: YieldCurve()),
-                        SliverToBoxAdapter(child: NewsFeed(news)),
-                        SliverToBoxAdapter(
-                          child: SizedBox(height: compareMode ? 160 : 100),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

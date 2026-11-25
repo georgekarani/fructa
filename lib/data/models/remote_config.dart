@@ -134,6 +134,25 @@ class StatementManagerConfig {
 /// Every getter takes a baked-in fallback so the app renders correctly with
 /// an old snapshot, an empty table, or a bad value  remote config can only
 /// override copy/flags/benchmarks, never break the UI.
+/// One row of `market.holidays`. Only [confirmed] rows close the market: an
+/// Idd date sits unconfirmed (expected) until the gazette notice lands.
+class MarketHoliday {
+  const MarketHoliday({
+    required this.date,
+    required this.name,
+    required this.kind,
+    required this.confirmed,
+  });
+
+  /// UTC midnight of the holiday's date.
+  final DateTime date;
+  final String name;
+
+  /// fixed | moon | declared.
+  final String kind;
+  final bool confirmed;
+}
+
 class RemoteConfig {
   const RemoteConfig(this._values);
   final Map<String, dynamic> _values;
@@ -487,5 +506,36 @@ class RemoteConfig {
       );
     }
     return _nseFallback;
+  }
+
+  /// Public holidays from `market.holidays`: a JSON array of
+  /// `{date: "YYYY-MM-DD", name, kind, confirmed}`. Malformed rows are
+  /// skipped; a missing `confirmed` reads as confirmed unless the row is a
+  /// moon-sighting date, which must be confirmed explicitly.
+  List<MarketHoliday> marketHolidays() {
+    final v = _values['market.holidays'];
+    if (v is! List) return const [];
+    final out = <MarketHoliday>[];
+    for (final row in v) {
+      if (row is! Map) continue;
+      final raw = row['date'];
+      final name = row['name'];
+      if (raw is! String || name is! String || name.isEmpty) continue;
+      final d = DateTime.tryParse(raw);
+      if (d == null) continue;
+      final kind = row['kind'] is String ? row['kind'] as String : 'fixed';
+      final confirmed = row['confirmed'] is bool
+          ? row['confirmed'] as bool
+          : kind != 'moon';
+      out.add(
+        MarketHoliday(
+          date: DateTime.utc(d.year, d.month, d.day),
+          name: name,
+          kind: kind,
+          confirmed: confirmed,
+        ),
+      );
+    }
+    return out;
   }
 }

@@ -837,7 +837,11 @@ String? _archivedWeek;
 /// waiting. Market stories only, so Today never shows an amount. The cards
 /// behind bob gently; nothing moves under reduced motion.
 class WeeklyWrapCard extends ConsumerStatefulWidget {
-  const WeeklyWrapCard({super.key});
+  const WeeklyWrapCard({super.key, this.leading = false});
+
+  /// The card leads Today (weekends), straight under the ticker, so it drops
+  /// the gap it keeps when it follows another section.
+  final bool leading;
 
   @override
   ConsumerState<WeeklyWrapCard> createState() => _WeeklyWrapCardState();
@@ -845,10 +849,17 @@ class WeeklyWrapCard extends ConsumerStatefulWidget {
 
 class _WeeklyWrapCardState extends ConsumerState<WeeklyWrapCard>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _bob = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 3000),
-  );
+  // Created in initState so it can never be first touched in dispose().
+  late final AnimationController _bob;
+
+  @override
+  void initState() {
+    super.initState();
+    _bob = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3000),
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -866,12 +877,12 @@ class _WeeklyWrapCardState extends ConsumerState<WeeklyWrapCard>
     super.dispose();
   }
 
-  /// A story's glow colour: its fund's brand, lifted to show on black, or
-  /// the story's own tone when it has no fund.
-  Color _glowOf(WrapSlide s) {
+  /// A story's palette: from its fund's brand colour, or from the story's
+  /// own tone when it has no fund.
+  _StoryPalette _paletteOf(WrapSlide s) {
     final id = s.fundId;
     final brand = id == null ? null : ref.watch(brandColorProvider(id));
-    return brand == null ? _tone(s.tone) : _d.brandOnBg(brand);
+    return _StoryPalette.of(brand ?? _tone(s.tone));
   }
 
   @override
@@ -939,38 +950,329 @@ class _WeeklyWrapCardState extends ConsumerState<WeeklyWrapCard>
       }
     }
 
-    final glow = _glowOf(lead);
-    final tone = _tone(lead.tone);
+    // The card is the lead story's own object: a cover in its brand gradient,
+    // a slow blurred mesh, rings round the fund's logo and the week's line,
+    // with a frosted panel carrying the words. It reads the same in both
+    // themes; only the glass and the figure's shade follow the page.
+    final c = context.c;
+    final light = !c.isDark;
+    final pal = _paletteOf(lead);
+    final inkOn = light ? pal.ink : pal.inkLight;
+    final onCover = _d.text;
     final funds = ref.watch(fundsByIdProvider);
     final fund = lead.fundId == null ? null : funds[lead.fundId];
     final calm = reduceMotion(context);
+    final buttonBg = HSLColor.fromColor(pal.brand).lightness > 0.45
+        ? pal.ink
+        : pal.brand;
 
-    // A card behind the front one: inset, raised, in its story's colour.
-    Widget peek(int depth, WrapSlide s) => AnimatedBuilder(
-      animation: _bob,
-      builder: (_, child) => Positioned(
-        left: 12.0 * depth,
-        right: 12.0 * depth,
-        top: 18.0 - 9 * depth - 3 * Curves.easeInOut.transform(_bob.value),
-        bottom: 18,
-        child: child!,
+    // A card behind the front one: inset, raised, in its story's gradient.
+    Widget peek(int depth, WrapSlide s) {
+      final pp = _paletteOf(s);
+      return AnimatedBuilder(
+        animation: _bob,
+        builder: (_, child) => Positioned(
+          left: 12.0 * depth,
+          right: 12.0 * depth,
+          top: 18.0 - 9 * depth - 3 * Curves.easeInOut.transform(_bob.value),
+          bottom: 18,
+          child: child!,
+        ),
+        child: Opacity(
+          opacity: light
+              ? (depth == 1 ? 0.85 : 0.6)
+              : (depth == 1 ? 0.75 : 0.5),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(26),
+              gradient: pp.gradient,
+            ),
+          ),
+        ),
+      );
+    }
+
+    // One soft blob of the mesh, drifting a little with the bob.
+    Widget blob(double left, double top, double w, double h, Color color) =>
+        Positioned(
+          left: left,
+          top: top,
+          child: Container(
+            width: w,
+            height: h,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.all(Radius.elliptical(w / 2, h / 2)),
+            ),
+          ),
+        );
+
+    final logo = Container(
+      width: 64,
+      height: 64,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: onCover,
+        shape: BoxShape.circle,
+        boxShadow: [
+          BoxShadow(color: pal.shadow, blurRadius: 18, offset: const Offset(0, 6)),
+        ],
       ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          color: _glowOf(s).withValues(alpha: depth == 1 ? 0.55 : 0.35),
+      child: fund != null
+          ? FundLogo(
+              domain: fund.logoDomain,
+              seed: fund.manager,
+              logoUrl: ref.watch(logoUrlProvider(fund.id)),
+              brandColor: pal.brand,
+              size: 50,
+            )
+          : Icon(_toneIcon(lead.tone), size: 28, color: pal.ink),
+    );
+
+    final panel = ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 13, 14, 12),
+          decoration: BoxDecoration(
+            color: (light ? c.s1 : _d.s1).withValues(alpha: light ? 0.74 : 0.62),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: light
+                  ? c.s1.withValues(alpha: 0.9)
+                  : _d.text.withValues(alpha: 0.08),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                t(lead.tagKey),
+                style: TextStyle(
+                  color: inkOn,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                lead.title,
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  height: 1.25,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        lead.big,
+                        style: fructaFonts.numeric(
+                          color: inkOn,
+                          size: 46,
+                          weight: FontWeight.w600,
+                          letterSpacing: -1.8,
+                          height: 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    constraints: const BoxConstraints(minHeight: 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    decoration: BoxDecoration(
+                      color: unseen ? buttonBg : c.s2,
+                      borderRadius: BorderRadius.circular(999),
+                      boxShadow: unseen
+                          ? [
+                              BoxShadow(
+                                color: pal.shadow,
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          unseen
+                              ? Icons.play_arrow_rounded
+                              : Icons.replay_rounded,
+                          size: 18,
+                          color: unseen ? onCover : c.text,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          t(unseen ? 'wrap.card.play' : 'wrap.card.again'),
+                          style: TextStyle(
+                            color: unseen ? onCover : c.text,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                footer.isEmpty ? t('wrap.card.todayOne') : footer,
+                style: TextStyle(color: c.muted, fontSize: 12.5),
+              ),
+            ],
+          ),
         ),
       ),
     );
 
+    final cover = LayoutBuilder(
+      builder: (context, box) {
+        final w = box.maxWidth;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: Opacity(
+                opacity: light ? 0.95 : 0.85,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(gradient: pal.gradient),
+                ),
+              ),
+            ),
+            // The mesh: three blurred shapes in the brand, its partner shade
+            // and the app accent, drifting with the bob.
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Opacity(
+                  opacity: light ? 0.42 : 0.55,
+                  child: ImageFiltered(
+                    imageFilter: ui.ImageFilter.blur(
+                      sigmaX: 30,
+                      sigmaY: 30,
+                      tileMode: TileMode.decal,
+                    ),
+                    child: AnimatedBuilder(
+                      animation: _bob,
+                      builder: (_, _) {
+                        final v = Curves.easeInOut.transform(_bob.value);
+                        return Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            blob(-20 - 10 * v, -10 + 6 * v, 240, 200, pal.brand),
+                            blob(w - 190 + 8 * v, 20 - 8 * v, 220, 200, pal.shift),
+                            blob(
+                              w * 0.42 - 12 * v,
+                              150 + 6 * v,
+                              200,
+                              150,
+                              c.accent.withValues(alpha: 0.55),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _Rings(onCover.withValues(alpha: 0.22)),
+              ),
+            ),
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _Grain(
+                    onCover.withValues(alpha: 0.10),
+                    _d.bg.withValues(alpha: 0.08),
+                  ),
+                ),
+              ),
+            ),
+            if (lead.series.length >= 2)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 70,
+                height: 92,
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(begin: calm ? 1.0 : 0.0, end: 1.0),
+                  duration: const Duration(milliseconds: 1300),
+                  curve: Curves.easeInOutCubic,
+                  builder: (_, v, _) => CustomPaint(
+                    painter: _CoverChart(lead.series, onCover, v),
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 16,
+              right: 16,
+              top: 15,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      kicker.toUpperCase(),
+                      style: TextStyle(
+                        color: onCover.withValues(alpha: 0.88),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ),
+                  if (unseen)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: onCover,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        t('common.new'),
+                        style: TextStyle(
+                          color: pal.ink,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Positioned(right: 26, top: 40, child: logo),
+            Positioned(left: 10, right: 10, bottom: 10, child: panel),
+          ],
+        );
+      },
+    );
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+      padding: EdgeInsets.fromLTRB(16, widget.leading ? 6 : 20, 16, 0),
       child: Semantics(
         button: true,
         label:
             '${t('wrap.card.title')}. ${t(lead.tagKey)}, ${lead.title}, ${lead.big}',
         child: SizedBox(
-          height: 300,
+          height: 328,
           child: Stack(
             children: [
               for (var k = behind.length; k >= 1; k--) peek(k, behind[k - 1]),
@@ -979,199 +1281,38 @@ class _WeeklyWrapCardState extends ConsumerState<WeeklyWrapCard>
                 right: 0,
                 top: 18,
                 bottom: 0,
-                child: Material(
-                  color: _d.bg,
-                  clipBehavior: Clip.antiAlias,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(24),
-                    side: BorderSide(
-                      color: unseen
-                          ? _d.accent.withValues(alpha: 0.7)
-                          : _d.text.withValues(alpha: 0.08),
-                    ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(26),
+                    boxShadow: [
+                      BoxShadow(
+                        color: pal.shadowSoft,
+                        blurRadius: 34,
+                        offset: const Offset(0, 14),
+                      ),
+                    ],
                   ),
-                  child: InkWell(
-                    onTap: open,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: RadialGradient(
-                          center: const Alignment(-0.9, -1),
-                          radius: 1.3,
-                          colors: [
-                            glow.withValues(alpha: 0.55),
-                            _d.bg.withValues(alpha: 0),
-                          ],
-                        ),
+                  child: Material(
+                    color: light ? c.s1 : _d.s1,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(26),
+                      side: BorderSide(
+                        color: light
+                            ? c.line
+                            : _d.text.withValues(alpha: 0.08),
                       ),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    kicker.toUpperCase(),
-                                    style: TextStyle(
-                                      color: _d.accent,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 0.8,
-                                    ),
-                                  ),
-                                ),
-                                if (unseen) const NewTag(),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-                            Row(
-                              children: [
-                                if (fund != null) ...[
-                                  FundLogo(
-                                    domain: fund.logoDomain,
-                                    seed: fund.manager,
-                                    logoUrl: ref.watch(
-                                      logoUrlProvider(fund.id),
-                                    ),
-                                    brandColor: ref.watch(
-                                      brandColorProvider(fund.id),
-                                    ),
-                                    size: 36,
-                                  ),
-                                  const SizedBox(width: 10),
-                                ],
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        t(lead.tagKey),
-                                        style: TextStyle(
-                                          color: tone,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: 1,
-                                        ),
-                                      ),
-                                      Text(
-                                        lead.title,
-                                        style: TextStyle(
-                                          color: _d.text,
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w700,
-                                          height: 1.25,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const Spacer(),
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Flexible(
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    alignment: Alignment.centerLeft,
-                                    child: Text(
-                                      lead.big,
-                                      style: fructaFonts.numeric(
-                                        color: tone,
-                                        size: 48,
-                                        weight: FontWeight.w600,
-                                        letterSpacing: -1.5,
-                                        height: 1,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                if (lead.series.length >= 2) ...[
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: TweenAnimationBuilder<double>(
-                                      tween: Tween(
-                                        begin: calm ? 1.0 : 0.0,
-                                        end: 1.0,
-                                      ),
-                                      duration: const Duration(
-                                        milliseconds: 1100,
-                                      ),
-                                      curve: Curves.easeInOutCubic,
-                                      builder: (_, v, _) => SizedBox(
-                                        height: 44,
-                                        child: CustomPaint(
-                                          painter: _CardLine(
-                                            lead.series,
-                                            tone,
-                                            v,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    footer.isEmpty
-                                        ? t('wrap.card.todayOne')
-                                        : footer,
-                                    style: TextStyle(
-                                      color: _d.muted,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ),
-                                Container(
-                                  constraints: const BoxConstraints(
-                                    minHeight: 40,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: unseen ? _d.accent : _d.s2,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        unseen
-                                            ? Icons.play_arrow_rounded
-                                            : Icons.replay_rounded,
-                                        size: 18,
-                                        color: unseen ? _d.onAccent : _d.text,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        t(
-                                          unseen
-                                              ? 'wrap.card.play'
-                                              : 'wrap.card.again',
-                                        ),
-                                        style: TextStyle(
-                                          color: unseen ? _d.onAccent : _d.text,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
+                    ),
+                    child: Stack(
+                      children: [
+                        Positioned.fill(child: cover),
+                        Positioned.fill(
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: InkWell(onTap: open),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
@@ -1184,12 +1325,137 @@ class _WeeklyWrapCardState extends ConsumerState<WeeklyWrapCard>
   }
 }
 
+/// A story's colours, all derived from ONE brand colour so every fund gets
+/// its own palette with no design work: a lighter, more saturated top, the
+/// brand itself, a deep bottom, a hue-shifted partner for the mesh, a deep
+/// ink that reads on white, a light ink that reads on the dark glass, and a
+/// tinted shadow.
+class _StoryPalette {
+  const _StoryPalette._({
+    required this.brand,
+    required this.top,
+    required this.bottom,
+    required this.shift,
+    required this.ink,
+    required this.inkLight,
+    required this.shadow,
+    required this.shadowSoft,
+  });
+
+  factory _StoryPalette.of(Color brand) {
+    final h = HSLColor.fromColor(brand);
+    Color at(double dh, double s, double l, [double a = 1]) =>
+        HSLColor.fromAHSL(
+          a,
+          ((h.hue + dh) % 360 + 360) % 360,
+          s.clamp(0.0, 1.0),
+          l.clamp(0.0, 1.0),
+        ).toColor();
+    final s = h.saturation;
+    final l = h.lightness;
+    return _StoryPalette._(
+      brand: brand,
+      top: at(-8, s * 1.1 + 0.1, l + 0.14),
+      bottom: at(12, s * 0.9, l * 0.55),
+      shift: at(40, s + 0.1, l + 0.1),
+      ink: at(0, s, math.min(l, 0.32)),
+      inkLight: at(0, s + 0.1, 0.72),
+      shadow: at(0, s, l * 0.7, 0.38),
+      shadowSoft: at(0, s, l, 0.18),
+    );
+  }
+
+  final Color brand;
+  final Color top;
+  final Color bottom;
+  final Color shift;
+  final Color ink;
+  final Color inkLight;
+  final Color shadow;
+  final Color shadowSoft;
+
+  /// The cover, light at the top left to deep at the bottom right.
+  LinearGradient get gradient => LinearGradient(
+    begin: const Alignment(-0.6, -1),
+    end: const Alignment(0.6, 1),
+    colors: [top, brand, bottom],
+    stops: const [0, 0.48, 1],
+  );
+}
+
+/// The mark on the logo badge for a story with no fund.
+IconData _toneIcon(WrapTone tone) => switch (tone) {
+  WrapTone.up => Icons.trending_up_rounded,
+  WrapTone.down => Icons.trending_down_rounded,
+  WrapTone.info => Icons.insights_rounded,
+  WrapTone.tbill => Icons.account_balance_rounded,
+  WrapTone.accent => Icons.auto_awesome_rounded,
+};
+
+/// Concentric rings round the logo badge, like the grooves of a record.
+class _Rings extends CustomPainter {
+  const _Rings(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    final centre = Offset(size.width - 58, 72);
+    for (var i = 0; i < 6; i++) {
+      canvas.drawCircle(centre, 44.0 + 30 * i, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Rings old) => old.color != color;
+}
+
+/// Fine print-like grain: light and dark specks at fixed, seeded positions,
+/// so the gradient reads as printed rather than flat.
+class _Grain extends CustomPainter {
+  const _Grain(this.light, this.dark);
+
+  final Color light;
+  final Color dark;
+
+  void _specks(Canvas canvas, Size size, int seed, Color color) {
+    final r = math.Random(seed);
+    final n = (size.width * size.height / 70).round();
+    final pts = [
+      for (var i = 0; i < n; i++)
+        Offset(r.nextDouble() * size.width, r.nextDouble() * size.height),
+    ];
+    canvas.drawPoints(
+      ui.PointMode.points,
+      pts,
+      Paint()
+        ..color = color
+        ..strokeWidth = 1
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _specks(canvas, size, 7, light);
+    _specks(canvas, size, 11, dark);
+  }
+
+  @override
+  bool shouldRepaint(_Grain old) => old.light != light || old.dark != dark;
+}
+
 const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 String _weekday(DateTime d) => _weekdays[d.weekday - 1];
 
-/// The lead story's recent line on the card, drawn in to [progress].
-class _CardLine extends CustomPainter {
-  const _CardLine(this.points, this.color, this.progress);
+/// The lead story's recent line across the cover: a soft fill under a line
+/// that draws in to [progress].
+class _CoverChart extends CustomPainter {
+  const _CoverChart(this.points, this.color, this.progress);
 
   final List<double> points;
   final Color color;
@@ -1200,22 +1466,43 @@ class _CardLine extends CustomPainter {
     final lo = points.reduce(math.min);
     final hi = points.reduce(math.max);
     final span = hi - lo < 1e-9 ? 1.0 : hi - lo;
-    final path = Path();
-    for (var i = 0; i < points.length; i++) {
-      final x = size.width * i / (points.length - 1);
-      final y = hi - lo < 1e-9
-          ? size.height / 2
-          : size.height - 3 - (points[i] - lo) / span * (size.height - 6);
-      i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
+    final pts = [
+      for (var i = 0; i < points.length; i++)
+        Offset(
+          size.width * i / (points.length - 1),
+          hi - lo < 1e-9
+              ? size.height / 2
+              : size.height - 8 - (points[i] - lo) / span * (size.height - 26),
+        ),
+    ];
+    final line = Path()..moveTo(pts.first.dx, pts.first.dy);
+    for (final p in pts.skip(1)) {
+      line.lineTo(p.dx, p.dy);
     }
-    final out = Path();
-    for (final m in path.computeMetrics()) {
-      out.addPath(m.extractPath(0, m.length * progress), Offset.zero);
+    final area = Path.from(line)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(
+      area,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            color.withValues(alpha: 0.32 * progress),
+            color.withValues(alpha: 0),
+          ],
+        ).createShader(Offset.zero & size),
+    );
+    final drawn = Path();
+    for (final m in line.computeMetrics()) {
+      drawn.addPath(m.extractPath(0, m.length * progress), Offset.zero);
     }
     canvas.drawPath(
-      out,
+      drawn,
       Paint()
-        ..color = color
+        ..color = color.withValues(alpha: 0.95)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.5
         ..strokeCap = StrokeCap.round
@@ -1224,7 +1511,7 @@ class _CardLine extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_CardLine old) =>
+  bool shouldRepaint(_CoverChart old) =>
       old.progress != progress || old.color != color || old.points != points;
 }
 

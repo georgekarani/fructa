@@ -14,6 +14,8 @@ import {
   validate,
 } from "./schema";
 import { fmtDate } from "../../../lib/dates";
+import { HolidaysEditor } from "./HolidaysEditor";
+import type { HolidayModel } from "./schema";
 
 // ── shared field styles ─────────────────────────────────────────────────────
 
@@ -124,7 +126,7 @@ function StringListEditor({ model, onChange }: EditorProps) {
   return (
     <div>
       <div className="mb-2 flex flex-wrap gap-2">
-        {items.length === 0 && <span className="text-xs text-faint">No chips yet — add one below.</span>}
+        {items.length === 0 && <span className="text-xs text-faint">No chips yet. Add one below.</span>}
         {items.map((s, i) => (
           <span key={i} className="flex items-center gap-1.5 rounded-full border border-line bg-panel2 py-1 pl-3 pr-2 text-xs text-ink">
             {s}
@@ -312,6 +314,8 @@ function renderEditor(props: EditorProps) {
       return <JsonEditor {...props} />;
     case "number":
       return <NumberEditor {...props} />;
+    case "holidays":
+      return <HolidaysEditor model={props.model as HolidayModel} onChange={props.onChange} />;
   }
 }
 

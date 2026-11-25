@@ -8,6 +8,7 @@ import { freshDot, freshness, needsReprint } from "./config-meta";
 import {
   CONFIG_SCHEMA,
   type Field,
+  type HolidayModel,
   type Model,
   type RateModel,
   type TableModel,
@@ -55,6 +56,10 @@ function preview(field: Field, model: Model): string {
     case "number": {
       const n = (model as string).trim();
       return n ? `${n}${field.unit ? " " + field.unit : ""}` : "empty";
+    }
+    case "holidays": {
+      const n = (model as HolidayModel).holidays.length;
+      return n === 1 ? "1 date" : `${n} dates`;
     }
     default:
       return "json";

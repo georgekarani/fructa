@@ -45,6 +45,8 @@ export interface Story {
   /** How unusual (move over the fund's normal weekly move) and the run of weeks in one direction. */
   stats: { value: number; ratio: number | null; trend_weeks: number | null };
   score: number;
+  /** The fund group a fund story ranks within (mmf_kes, fixed_income_kes...). */
+  group?: string;
 }
 
 export interface WrapRow {
@@ -74,7 +76,7 @@ const DEFAULTS: Cfg = {
   dailyRatio: 3,
   dailyMinMove: 0.25,
   dailyMax: 3,
-  weeklyMax: 8,
+  weeklyMax: 12,
   repeatWeeks: 3,
   breadthMin: 8,
   publishDow: 5,
@@ -259,7 +261,41 @@ function trendWeeks(m: Market, id: string, to: string): number {
 }
 
 const isKesMmf = (f: FundRow) => f.retail === true && f.fund_type === "mmf" && f.currency === "KES";
-const isUsdMmf = (f: FundRow) => f.retail === true && f.fund_type === "mmf" && f.currency === "USD";
+/**
+ * The groups a fund story is ranked within: one fund type in one currency,
+ * so every figure compares like with like. Equity and balanced funds carry
+ * no yield and stay out.
+ */
+const GROUP_TYPES: Record<string, string> = {
+  mmf: "money market",
+  fixed_income: "fixed income",
+  special: "special",
+};
+const GROUP_MIN = 3;
+
+interface Group {
+  key: string;
+  label: string;
+  funds: FundRow[];
+}
+
+function groupsOf(m: Market): Group[] {
+  const by = new Map<string, Group>();
+  for (const f of m.funds) {
+    if (f.retail !== true || !f.fund_type || !f.currency) continue;
+    const type = GROUP_TYPES[f.fund_type];
+    if (!type) continue;
+    const key = `${f.fund_type}_${f.currency.toLowerCase()}`;
+    const g = by.get(key) ?? { key, label: `${f.currency} ${type} funds`, funds: [] };
+    g.funds.push(f);
+    by.set(key, g);
+  }
+  // KES money market first: it is the market most people hold.
+  return [...by.values()]
+    .filter((g) => g.funds.length >= GROUP_MIN)
+    .sort((a, b) => (a.key === "mmf_kes" ? -1 : b.key === "mmf_kes" ? 1 : b.funds.length - a.funds.length));
+}
+
 const isBill91 = (f: FundRow) => f.category === "tbill" && /91/.test(`${f.id} ${f.name}`);
 
 /**
@@ -386,119 +422,191 @@ export function buildRange(
   const out: Story[] = [];
 
   type Mv = { f: FundRow; a: number; b: number; move: number; moved: boolean };
-  const moves: Mv[] = [];
-  for (const f of field) {
-    const a = rateAt(m, f.id, from);
-    const b = rateAt(m, f.id, to);
-    if (a == null || b == null) continue;
-    moves.push({ f, a, b, move: b - a, moved: printsIn(m, f.id, from, to).length > 0 });
-  }
-  if (!moves.length) return [];
+  const movesOf = (fs: FundRow[]): Mv[] => {
+    const out: Mv[] = [];
+    for (const f of fs) {
+      const a = rateAt(m, f.id, from);
+      const b = rateAt(m, f.id, to);
+      if (a == null || b == null) continue;
+      out.push({ f, a, b, move: b - a, moved: printsIn(m, f.id, from, to).length > 0 });
+    }
+    return out;
+  };
+  const moves = movesOf(field);
 
-  const avgTo = moves.reduce((s, x) => s + x.b, 0) / moves.length;
   const repeat = (type: string, id: string, value: number) =>
     recent.some((s) => s.type === type && s.fund_id === id && Math.abs(value) < 2 * Math.abs(s.stats.value));
 
-  const unusual = (x: Mv) => Math.abs(x.move) / (normalWeek(m, x.f.id, to) * Math.max(1, Math.sqrt(weeks)));
+  // One group's fund stories: the biggest climb and cut, the steadiest fund,
+  // the biggest rank climb, a new leader, and the top rate as a floor so every
+  // group with funds carries at least one story (and its funds a badge).
+  const groupStories = (g: Group): Story[] => {
+    const mv = movesOf(g.funds);
+    if (mv.length < GROUP_MIN) return [];
+    const out: Story[] = [];
+    const kes = g.key === "mmf_kes";
+    // KES money market leads ties: the others are scored a little lower.
+    const w = kes ? 1 : 0.9;
+    const avg = mv.reduce((s, x) => s + x.b, 0) / mv.length;
+    const unusual = (x: Mv) => Math.abs(x.move) / (normalWeek(m, x.f.id, to) * Math.max(1, Math.sqrt(weeks)));
+    const key = (type: string, id: string) => `${type}-${g.key}-${id}`;
 
-  // Biggest climb and biggest cut.
-  const climbers = moves.filter((x) => x.moved && x.move >= 0.05 && !repeat("improved", x.f.id, x.move))
-    .sort((x, y) => y.move - x.move);
-  const cutters = moves.filter((x) => x.moved && x.move <= -0.05 && !repeat("drop", x.f.id, x.move))
-    .sort((x, y) => x.move - y.move);
-  for (const [x, type] of [[climbers[0], "improved"], [cutters[0], "drop"]] as const) {
-    if (!x) continue;
-    const up = type === "improved";
-    const ratio = unusual(x);
-    out.push({
-      key: `${type}-${x.f.id}`,
-      type,
-      tag_key: up ? "wrap.tag.improved" : "wrap.tag.drop",
-      fund_id: x.f.id,
-      title: x.f.name,
-      big: pts(x.move),
-      unit: `pts · now ${pct(x.b)} gross`,
-      line: up
-        ? `The biggest climb among ${moves.length} KES money market funds.`
-        : `The biggest cut among ${moves.length} KES money market funds.`,
-      tone: up ? "up" : "down",
-      chart: {
-        kind: up ? "line" : "step",
-        points: daily(m, x.f.id, from, to, step),
-        ref: Number(avgTo.toFixed(2)),
-        ref_key: "wrap.axis.avg",
-      },
-      stats: { value: x.move, ratio, trend_weeks: trendWeeks(m, x.f.id, to) },
-      score: 6 + ratio,
-    });
-  }
+    const climbers = mv.filter((x) => x.moved && x.move >= 0.05 && !repeat("improved", x.f.id, x.move))
+      .sort((x, y) => y.move - x.move);
+    const cutters = mv.filter((x) => x.moved && x.move <= -0.05 && !repeat("drop", x.f.id, x.move))
+      .sort((x, y) => x.move - y.move);
+    for (const [x, type] of [[climbers[0], "improved"], [cutters[0], "drop"]] as const) {
+      if (!x) continue;
+      const up = type === "improved";
+      const ratio = unusual(x);
+      out.push({
+        key: key(type, x.f.id),
+        type,
+        tag_key: up ? "wrap.tag.improved" : "wrap.tag.drop",
+        fund_id: x.f.id,
+        title: x.f.name,
+        big: pts(x.move),
+        unit: `pts · now ${pct(x.b)} gross`,
+        line: up
+          ? `The biggest climb among ${mv.length} ${g.label}.`
+          : `The biggest cut among ${mv.length} ${g.label}.`,
+        tone: up ? "up" : "down",
+        chart: {
+          kind: up ? "line" : "step",
+          points: daily(m, x.f.id, from, to, step),
+          ref: Number(avg.toFixed(2)),
+          ref_key: "wrap.axis.avg",
+        },
+        stats: { value: x.move, ratio, trend_weeks: trendWeeks(m, x.f.id, to) },
+        score: (6 + ratio) * w,
+        group: g.key,
+      });
+    }
 
-  // Steadiest fund in the better-paying half.
-  const top = [...moves].sort((x, y) => y.b - x.b).slice(0, Math.ceil(moves.length / 2));
-  let stable: { x: Mv; spread: number } | null = null;
-  for (const x of top) {
-    const p = printsIn(m, x.f.id, from, to);
-    if (p.length < 2) continue;
-    const rs = p.map(([, r]) => r);
-    const spread = Math.max(...rs) - Math.min(...rs);
-    if (!stable || spread < stable.spread) stable = { x, spread };
-  }
-  if (stable && !repeat("stable", stable.x.f.id, 0.01)) {
-    const lo = Math.min(...moves.map((x) => x.b));
-    const hi = Math.max(...moves.map((x) => x.b));
-    out.push({
-      key: `stable-${stable.x.f.id}`,
-      type: "stable",
-      tag_key: "wrap.tag.stable",
-      fund_id: stable.x.f.id,
-      title: stable.x.f.name,
-      big: pct(stable.x.b),
-      unit: stable.spread < 0.005 ? "unchanged all period" : `moved only ${stable.spread.toFixed(2)} pts`,
-      line: "The steadiest rate in the better-paying half of the market.",
-      tone: "info",
-      chart: { kind: "band", points: daily(m, stable.x.f.id, from, to, step), field: [lo, hi] },
-      stats: { value: stable.spread, ratio: null, trend_weeks: null },
-      score: 4,
-    });
-  }
+    // Steadiest fund in the better-paying half. One confirming print in the
+    // period is enough when the rate held: a fund that did not report at all
+    // is not stable, it is silent, so it never qualifies.
+    const top = [...mv].sort((x, y) => y.b - x.b).slice(0, Math.ceil(mv.length / 2));
+    let stable: { x: Mv; spread: number } | null = null;
+    for (const x of top) {
+      const p = printsIn(m, x.f.id, from, to);
+      if (p.length < 1) continue;
+      const rs = [x.a, ...p.map(([, r]) => r)];
+      const spread = Math.max(...rs) - Math.min(...rs);
+      if (!stable || spread < stable.spread) stable = { x, spread };
+    }
+    if (stable && stable.spread < 0.1 && !repeat("stable", stable.x.f.id, 0.01)) {
+      const lo = Math.min(...mv.map((x) => x.b));
+      const hi = Math.max(...mv.map((x) => x.b));
+      out.push({
+        key: key("stable", stable.x.f.id),
+        type: "stable",
+        tag_key: "wrap.tag.stable",
+        fund_id: stable.x.f.id,
+        title: stable.x.f.name,
+        big: pct(stable.x.b),
+        unit: stable.spread < 0.005 ? "unchanged all period" : `moved only ${stable.spread.toFixed(2)} pts`,
+        line: `The steadiest rate in the better-paying half of ${g.label}.`,
+        tone: "info",
+        chart: { kind: "band", points: daily(m, stable.x.f.id, from, to, step), field: [lo, hi] },
+        stats: { value: stable.spread, ratio: null, trend_weeks: null },
+        score: 4 * w,
+        group: g.key,
+      });
+    }
 
-  // Biggest climb up the league table.
-  const rankOf = (key: "a" | "b") => {
-    const sorted = [...moves].sort((x, y) => y[key] - x[key]);
-    return new Map(sorted.map((x, i) => [x.f.id, i + 1]));
+    // Biggest climb up the group's league table.
+    const rankOf = (k: "a" | "b") => {
+      const sorted = [...mv].sort((x, y) => y[k] - x[k]);
+      return new Map(sorted.map((x, i) => [x.f.id, i + 1]));
+    };
+    const ra = rankOf("a");
+    const rb = rankOf("b");
+    const minPlaces = mv.length >= 10 ? 3 : 2;
+    let best: { x: Mv; places: number } | null = null;
+    for (const x of mv) {
+      const places = (ra.get(x.f.id) ?? 0) - (rb.get(x.f.id) ?? 0);
+      if (places >= minPlaces && (!best || places > best.places)) best = { x, places };
+    }
+    if (best && !repeat("moving_up", best.x.f.id, best.places)) {
+      out.push({
+        key: key("moving_up", best.x.f.id),
+        type: "moving_up",
+        tag_key: "wrap.tag.movingUp",
+        fund_id: best.x.f.id,
+        title: best.x.f.name,
+        big: `+${best.places}`,
+        unit: `places · now #${rb.get(best.x.f.id)} of ${mv.length}`,
+        line: `Up ${best.places} places among ${g.label}.`,
+        tone: "up",
+        chart: {
+          kind: "rank",
+          rank_from: ra.get(best.x.f.id),
+          rank_to: rb.get(best.x.f.id),
+          rank_of: mv.length,
+        },
+        stats: { value: best.places, ratio: null, trend_weeks: null },
+        score: (3 + best.places / 2) * w,
+        group: g.key,
+      });
+    }
+
+    // The top of the group: a new leader is news; otherwise the top rate is
+    // the floor that keeps the group in the wrap. Not subject to the repeat
+    // rule, because it is a standing, not an event.
+    const leadA = [...mv].sort((x, y) => y.a - x.a)[0];
+    const leadB = [...mv].sort((x, y) => y.b - x.b)[0];
+    const chart: StoryChart = {
+      kind: "line",
+      points: daily(m, leadB.f.id, from, to, step),
+      ref: Number(avg.toFixed(2)),
+      ref_key: "wrap.axis.avg",
+    };
+    if (leadA.f.id !== leadB.f.id) {
+      out.push({
+        key: key("leader", leadB.f.id),
+        type: "leader",
+        tag_key: "wrap.tag.leader",
+        fund_id: leadB.f.id,
+        title: leadB.f.name,
+        big: pct(leadB.b),
+        unit: `now pays the most · was ${leadA.f.name}`,
+        line: `A new fund at the top of ${g.label}.`,
+        tone: "accent",
+        chart,
+        stats: { value: leadB.b, ratio: null, trend_weeks: null },
+        score: 7 * w,
+        group: g.key,
+      });
+    } else {
+      out.push({
+        key: key("top", leadB.f.id),
+        type: "top",
+        tag_key: "wrap.tag.top",
+        fund_id: leadB.f.id,
+        title: leadB.f.name,
+        big: pct(leadB.b),
+        unit: `the best of ${mv.length} ${g.label}`,
+        line: `Still the highest rate among ${g.label}.`,
+        tone: "accent",
+        chart,
+        stats: { value: leadB.b, ratio: null, trend_weeks: null },
+        score: 1.6 * w,
+        group: g.key,
+      });
+    }
+    return out;
   };
-  const ra = rankOf("a");
-  const rb = rankOf("b");
-  let best: { x: Mv; places: number } | null = null;
-  for (const x of moves) {
-    const places = (ra.get(x.f.id) ?? 0) - (rb.get(x.f.id) ?? 0);
-    if (places >= 3 && (!best || places > best.places)) best = { x, places };
-  }
-  if (best && !repeat("moving_up", best.x.f.id, best.places)) {
-    out.push({
-      key: `moving_up-${best.x.f.id}`,
-      type: "moving_up",
-      tag_key: "wrap.tag.movingUp",
-      fund_id: best.x.f.id,
-      title: best.x.f.name,
-      big: `+${best.places}`,
-      unit: `places · now #${rb.get(best.x.f.id)} of ${moves.length}`,
-      line: `Up ${best.places} places among KES money market funds.`,
-      tone: "up",
-      chart: {
-        kind: "rank",
-        rank_from: ra.get(best.x.f.id),
-        rank_to: rb.get(best.x.f.id),
-        rank_of: moves.length,
-      },
-      stats: { value: best.places, ratio: null, trend_weeks: null },
-      score: 3 + best.places / 2,
-    });
-  }
 
+  const groups = groupsOf(m);
+  const byGroup = groups.map((g) => groupStories(g));
+  for (const list of byGroup) out.push(...list);
+  if (!moves.length && !out.length) return [];
+
+  // Market-wide stories below read the KES money market field.
   // How many beat the 91-day bill.
   const tb = billAt(m, to);
-  if (tb != null) {
+  if (tb != null && moves.length) {
     const above = moves.filter((x) => x.b > tb).sort((x, y) => y.b - x.b);
     out.push({
       key: `tbill-${to}`,
@@ -559,28 +667,8 @@ export function buildRange(
     });
   }
 
-  // A new leader.
-  const leadA = [...moves].sort((x, y) => y.a - x.a)[0];
-  const leadB = [...moves].sort((x, y) => y.b - x.b)[0];
-  if (leadA && leadB && leadA.f.id !== leadB.f.id) {
-    out.push({
-      key: `leader-${leadB.f.id}`,
-      type: "leader",
-      tag_key: "wrap.tag.leader",
-      fund_id: leadB.f.id,
-      title: leadB.f.name,
-      big: pct(leadB.b),
-      unit: `now pays the most · was ${leadA.f.name}`,
-      line: "A new fund at the top of the KES money market table.",
-      tone: "accent",
-      chart: { kind: "line", points: daily(m, leadB.f.id, from, to, step), ref: Number(avgTo.toFixed(2)), ref_key: "wrap.axis.avg" },
-      stats: { value: leadB.b, ratio: null, trend_weeks: null },
-      score: 7,
-    });
-  }
-
   // Longer periods: how far apart best and worst are.
-  if (weeks >= 4) {
+  if (weeks >= 4 && moves.length) {
     const s = [...moves].sort((x, y) => y.b - x.b);
     const gap = s[0].b - s[s.length - 1].b;
     out.push({
@@ -599,35 +687,26 @@ export function buildRange(
     });
   }
 
-  // Dollar funds get the steadiest USD fund when there are enough of them.
-  const usd = m.funds.filter(isUsdMmf);
-  if (usd.length >= 3 && weeks >= 4) {
-    const u = usd
-      .map((f) => ({ f, b: rateAt(m, f.id, to) }))
-      .filter((x): x is { f: FundRow; b: number } => x.b != null)
-      .sort((x, y) => y.b - x.b)[0];
-    if (u) {
-      out.push({
-        key: `usd-top-${u.f.id}`,
-        type: "usd_top",
-        tag_key: "wrap.tag.top",
-        fund_id: u.f.id,
-        title: u.f.name,
-        big: pct(u.b),
-        unit: "the best USD money market rate",
-        line: "For money you hold, or spend, in dollars.",
-        tone: "info",
-        chart: { kind: "line", points: daily(m, u.f.id, from, to, step) },
-        stats: { value: u.b, ratio: null, trend_weeks: null },
-        score: 2,
-      });
-    }
+  // Every group keeps its best story, so each tab in Markets has badges; the
+  // KES climb and cut always make it; the rest fill by score up to the cap.
+  // Then the climbs and cuts lead, strongest first, and the rest follow.
+  const keep = new Set<Story>();
+  for (const list of byGroup) {
+    const bestOf = [...list].sort((a, b) => b.score - a.score)[0];
+    if (bestOf) keep.add(bestOf);
   }
-
-  // The climb and the cut always lead; the rest by score.
-  const core = out.filter((s) => s.type === "improved" || s.type === "drop");
-  const rest = out.filter((s) => !core.includes(s)).sort((a, b) => b.score - a.score);
-  return [...core, ...rest].slice(0, cfg.weeklyMax);
+  for (const s of out) {
+    if (s.group === "mmf_kes" && (s.type === "improved" || s.type === "drop")) keep.add(s);
+  }
+  const cap = Math.max(cfg.weeklyMax, keep.size);
+  for (const s of [...out].sort((a, b) => b.score - a.score)) {
+    if (keep.size >= cap) break;
+    keep.add(s);
+  }
+  const chosen = [...keep];
+  const core = chosen.filter((s) => s.type === "improved" || s.type === "drop").sort((a, b) => b.score - a.score);
+  const rest = chosen.filter((s) => !core.includes(s)).sort((a, b) => b.score - a.score);
+  return [...core, ...rest];
 }
 
 // ── Periods ────────────────────────────────────────────────────────────────
